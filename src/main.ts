@@ -13,7 +13,7 @@ import { annoncer, demanderAccord, demanderTexte } from './dialogues.ts';
 import { ErreurEnLigne, enregistrerPlan, lirePlan, listerPlans, motDePasseRetenu, retenirMotDePasse, supprimerPlan } from './enLigne.ts';
 import { router } from './routage.ts';
 import { ISOLATIONS, besoinChauffage, diametreConseille, montee, protection, tableau, volume } from './calculs.ts';
-import { nombre, Historique, TYPES_PIECES, aimanter, bilanCircuits, manquesPiece, reseaux, type Reseau, echelleDepuis, etageVide, lireProjet, longueur, nomenclature, type Etage, type Liaison, type Objet, type Point, type Props } from './etat.ts';
+import { nombre, Historique, TYPES_PIECES, aimanter, bilanCircuits, commandes, prochaineCommande, reliable, type Commande, manquesPiece, reseaux, type Reseau, echelleDepuis, etageVide, lireProjet, longueur, nomenclature, type Etage, type Liaison, type Objet, type Point, type Props } from './etat.ts';
 
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -34,6 +34,7 @@ function champs(c: Objet | Liaison): string[][] {
   return [
     ['hauteur', 'Hauteur de pose (cm)', ''],
     ['repere', 'Circuit / repère', ''],
+    ...(reliable(c.type) ? [['commande', 'Commande reliée (ex. K1)', '']] : []),
     ...(s.calque === 'chauffage' && c.type === 'radiateur' ? [['puissance', 'Puissance (W)', '']] : []),
   ];
 }
@@ -200,7 +201,7 @@ function noeudSymbole(o: Objet): Konva.Group {
   } else g.add(new Konva.Path({ data: s.d, stroke: couleur, strokeWidth: (1.5 * k) / sc, lineCap: 'round', lineJoin: 'round' }));
   // Texte contre-pivoté : « RJ45 » reste lisible quel que soit le mur contre lequel la prise est plaquée.
   if (s.texte) g.add(new Konva.Text({ x: B / 2, y: B / 2, offset: { x: B / 2, y: B / 2 }, rotation: -o.rot, text: s.texte, width: B, height: B, align: 'center', verticalAlign: 'middle', fontSize: 7, fontStyle: 'bold', fill: couleur }));
-  const texte = [o.props.repere, o.props.hauteur && `h${o.props.hauteur}`].filter(Boolean).join(' · ');
+  const texte = [o.props.repere, o.props.commande && `⇄${o.props.commande}`, o.props.hauteur && `h${o.props.hauteur}`].filter(Boolean).join(' · ');
   // Étiquette contre-pivotée : elle reste horizontale, sous le symbole, quelle que soit sa rotation.
   if (texte) g.add(new Konva.Text({ x: B / 2, y: B / 2, rotation: -o.rot, width: 80, offset: { x: 40, y: -(B / 2 + 1) }, align: 'center', text: texte, fontSize: 5, fontStyle: 'bold', fill: couleur }));
   if (o.props.fait) g.add(pastilleFait(B, 0, (4 * k) / sc)); // même taille quelle que soit l'échelle du symbole
@@ -210,12 +211,30 @@ function noeudSymbole(o: Objet): Konva.Group {
 // Réseaux de l'étage (tronçons reliés) : recalculés à chaque rendu, ils servent au panneau, aux Propriétés et à la surbrillance.
 let reseauxCourants: Reseau[] = [];
 const reseauDe = (id: number | null) => reseauxCourants.find((r) => id !== null && r.liaisons.includes(id));
+// Commandes de l'étage (interrupteurs reliés) : recalculées à chaque rendu, comme les réseaux.
+let commandesCourantes: Commande[] = [];
+const commandeDe = (id: number | null) => commandesCourantes.find((c) => id !== null && [...c.interrupteurs, ...c.points].includes(id));
+const COULEUR_COMMANDE = '#7c3aed'; // violet bleuté, distinct du magenta des cotes automatiques
+
+// Pointillés du premier point lumineux (ou interrupteur) de chaque commande vers les autres membres :
+// on voit d'un coup d'œil quels interrupteurs communiquent. Commande sélectionnée : trait plus marqué.
+function dessinerCommandes(k: number) {
+  const choisie = commandeDe(selection);
+  for (const c of commandesCourantes) {
+    const membres = [...c.points, ...c.interrupteurs].map((id) => projet.objets.find((o) => o.id === id)!);
+    const [centre, ...autres] = membres;
+    const fort = c === choisie;
+    for (const o of autres)
+      groupes.elec.add(new Konva.Line({ points: [centre.x, centre.y, o.x, o.y], stroke: COULEUR_COMMANDE, strokeWidth: (fort ? 1.2 : 0.6) * k, dash: [3 * k, 2 * k], opacity: fort ? 1 : 0.7, listening: false }));
+  }
+}
 
 function rendre() {
   for (const c of CALQUES) groupes[c.id].destroyChildren();
   tr.nodes([]);
   const k = projet.taille;
   reseauxCourants = reseaux(projet.liaisons, projet.objets, projet.echelle ? 0.03 / projet.echelle : 3); // piquage à 3 cm près
+  commandesCourantes = commandes(projet.objets);
   const reseauSelectionne = reseauDe(selection);
 
   // Liaisons d'abord : les symboles restent au-dessus des câbles et tuyaux.
@@ -238,6 +257,7 @@ function rendre() {
     groupes[t.calque].add(g);
   }
 
+  dessinerCommandes(k); // sous les symboles
   for (const o of projet.objets) {
     const g = noeudSymbole(o);
     g.setAttrs({ name: 'objet', id: String(o.id), draggable: true });
@@ -411,6 +431,8 @@ function objetPose(p: Point): Objet {
 }
 
 // ---------- Petites aides pour les panneaux ----------
+// Texte saisi par l'utilisateur inséré dans du HTML (nom de commande…) : jamais interprété comme du balisage.
+const echapper = (t: string) => t.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const element = (balise: string, texte = '', classe = '') => {
   const el = document.createElement(balise);
   if (texte) el.textContent = texte;
@@ -455,14 +477,41 @@ function majCircuits() {
   if (!nommes)
     return $('circuits').replaceChildren(
       ...lignes,
+      ...lignesCommandes(),
       element('li', 'Pour obtenir le bilan et le tableau : dans l\'onglet Dessiner, saisissez un circuit (ex. C1) puis posez prises et éclairages, ou renseignez « Circuit / repère » dans Propriétés.', 'conseil'),
     );
   const diffs = tableau(circuits, surfaceLogement());
   $('circuits').replaceChildren(
     ...lignes,
+    ...lignesCommandes(),
     element('li', `Tableau proposé (${Math.round(surfaceLogement())} m²)`, 'titre'),
     ...diffs.map((d) => element('li', `Interrupteur différentiel ${d.calibre} A 30 mA type ${d.type} : ${d.circuits.join(', ') || 'réserve'}`)),
   );
+}
+
+// Commandes (interrupteurs reliés) dans Vérifier → Circuits ; un clic sélectionne tous les membres.
+function lignesCommandes(): HTMLElement[] {
+  if (!commandesCourantes.length) return [];
+  return [
+    element('li', 'Commandes (interrupteurs reliés)', 'titre'),
+    ...commandesCourantes.map((c) => {
+      const li = element('li');
+      const n = c.interrupteurs.length, p = c.points.length;
+      li.append(element('strong', `${c.nom}${c.alertes.length ? ' ⚠' : ' ✓'}`), ` ${n} interrupteur${n > 1 ? 's' : ''} · ${p} point${p > 1 ? 's' : ''} lumineux`);
+      for (const a of c.alertes) li.append(element('div', a, 'alerte'));
+      li.tabIndex = 0;
+      li.title = 'Sélectionner les éléments de cette commande';
+      li.onclick = () => {
+        groupe.clear();
+        for (const id of [...c.interrupteurs, ...c.points]) groupe.add(id);
+        selection = null;
+        afficherOnglet('dessiner');
+        rendre();
+        majProps();
+      };
+      return li;
+    }),
+  ];
 }
 
 // Schéma unifilaire du tableau proposé, en PDF A4 (dessiné sur un canevas, puis embarqué en JPEG).
@@ -1550,6 +1599,19 @@ function majProps() {
     el.innerHTML = `<strong>${groupe.size} éléments sélectionnés</strong><label>Circuit / repère (pour tous)<input type="text" data-groupe="repere"></label><p>Glisser l'un d'eux ou flèches du clavier : déplacer l'ensemble. Maj+clic : ajouter ou retirer un élément.</p>`;
     const actions = element('div', '', 'actions'), b = element('button', 'Supprimer', 'danger');
     b.dataset.action = 'supprimer';
+    const membres = projet.objets.filter((o) => groupe.has(o.id) && reliable(o.type));
+    if (membres.length >= 2) {
+      const r = element('button', 'Relier les commandes');
+      r.dataset.action = 'relier-commande';
+      r.title = 'Ces interrupteurs et points lumineux commandent la même chose (va-et-vient, télérupteur)';
+      actions.append(r);
+    }
+    if (membres.some((o) => o.props.commande)) {
+      const d = element('button', 'Délier');
+      d.dataset.action = 'delier-commande';
+      d.title = 'Retirer ces éléments de leur commande';
+      actions.append(d);
+    }
     actions.append(b);
     return el.append(actions);
   }
@@ -1566,6 +1628,12 @@ function majProps() {
       if (!r || !('points' in c)) return '';
       const total = r.liaisons.reduce((s, id) => s + metresAvecMontees(projet.liaisons.find((l) => l.id === id)!), 0);
       return `<p>Avec montées : ${m2(metresAvecMontees(c))} m</p>` + (r.liaisons.length > 1 ? `<p><strong>Réseau : ${m2(total)} m</strong> (${r.liaisons.length} tronçons, montées comprises)</p>` : '');
+    })() +
+    (() => {
+      const k = liaison ? undefined : commandeDe(c.id);
+      if (!k) return '';
+      const n = k.interrupteurs.length, p = k.points.length;
+      return `<p><strong>Commande ${echapper(k.nom)}</strong> : ${n} interrupteur${n > 1 ? 's' : ''}, ${p} point${p > 1 ? 's' : ''} lumineux</p>` + k.alertes.map((a) => `<p class="alerte">${echapper(a)}</p>`).join('');
     })() +
     (liaison && !LIAISONS[c.type].cote ? `<p>Double-clic sur le tracé : ajouter un point. Tirer un point avec Maj : l'aligner.</p>` : '') +
     (!liaison && SYMBOLES[c.type].mural ? `<p>R : passer de l'autre côté du mur. M : inverser les gonds.</p>` : '') +
@@ -1741,6 +1809,18 @@ $('props').addEventListener('click', (e) => {
   else if (action === 'pivoter') pivoterSelection();
   else if (action === 'miroir') inverserGonds();
   else if (action === 'elevation' && selection !== null) voirElevation(selection);
+  else if (action === 'relier-commande' || action === 'delier-commande') {
+    const membres = projet.objets.filter((o) => groupe.has(o.id) && reliable(o.type));
+    // Un élément déjà relié donne son nom au groupe : on agrandit une commande existante plutôt qu'en créer une.
+    const nom = membres.find((o) => o.props.commande)?.props.commande ?? prochaineCommande(projet.objets);
+    for (const o of membres) {
+      if (action === 'relier-commande') o.props.commande = nom;
+      else delete o.props.commande;
+    }
+    valider();
+    rendre();
+    annoncer(action === 'relier-commande' ? `${membres.length} éléments reliés : commande ${nom}` : 'Commande retirée');
+  }
   else if (action === 'relier' || action === 'relier-pole') {
     const a = projet.objets.find((o) => o.id === selection);
     if (!a) return;
