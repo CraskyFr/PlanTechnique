@@ -216,16 +216,15 @@ let commandesCourantes: Commande[] = [];
 const commandeDe = (id: number | null) => commandesCourantes.find((c) => id !== null && [...c.interrupteurs, ...c.points].includes(id));
 const COULEUR_COMMANDE = '#7c3aed'; // violet bleuté, distinct du magenta des cotes automatiques
 
-// Pointillés du premier point lumineux (ou interrupteur) de chaque commande vers les autres membres :
-// on voit d'un coup d'œil quels interrupteurs communiquent. Commande sélectionnée : trait plus marqué.
+// Commande de l'élément sélectionné : ses autres membres sont cerclés (rien d'affiché sans sélection,
+// pour garder le plan lisible ; le nom ⇄K1 sous chaque symbole suffit le reste du temps).
 function dessinerCommandes(k: number) {
   const choisie = commandeDe(selection);
-  for (const c of commandesCourantes) {
-    const membres = [...c.points, ...c.interrupteurs].map((id) => projet.objets.find((o) => o.id === id)!);
-    const [centre, ...autres] = membres;
-    const fort = c === choisie;
-    for (const o of autres)
-      groupes.elec.add(new Konva.Line({ points: [centre.x, centre.y, o.x, o.y], stroke: COULEUR_COMMANDE, strokeWidth: (fort ? 1.2 : 0.6) * k, dash: [3 * k, 2 * k], opacity: fort ? 1 : 0.7, listening: false }));
+  if (!choisie) return;
+  for (const id of [...choisie.interrupteurs, ...choisie.points]) {
+    if (id === selection) continue;
+    const o = projet.objets.find((x) => x.id === id)!;
+    groupes.elec.add(new Konva.Circle({ x: o.x, y: o.y, radius: B * k * 0.75, stroke: COULEUR_COMMANDE, strokeWidth: 0.8 * k, listening: false }));
   }
 }
 
