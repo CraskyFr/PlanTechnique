@@ -116,6 +116,42 @@ export function bilanCircuits(objets: Objet[]): Circuit[] {
   return [...parNom.values()].sort((a, b) => (!a.nom ? 1 : !b.nom ? -1 : a.nom.localeCompare(b.nom, 'fr', { numeric: true })));
 }
 
+// ---------- Commandes : interrupteurs reliés (va-et-vient, télérupteur) ----------
+// Les interrupteurs et points lumineux qui portent le même nom de commande (props.commande, ex. K1)
+// allument la même chose : ils « communiquent ».
+export const COMMANDES = ['inter', 'vaetvient'];
+export const reliable = (type: string) => COMMANDES.includes(type) || ECLAIRAGE.includes(type);
+export type Commande = { nom: string; interrupteurs: number[]; points: number[]; alertes: string[] };
+
+/** Groupes de commande de l'étage, avec les alertes (règles simplifiées, à faire valider par l'électricien). */
+export function commandes(objets: Objet[]): Commande[] {
+  const parNom = new Map<string, Commande>();
+  for (const o of objets) {
+    const nom = o.props.commande?.trim();
+    if (!nom || !reliable(o.type)) continue;
+    const c = parNom.get(nom) ?? { nom, interrupteurs: [], points: [], alertes: [] };
+    (COMMANDES.includes(o.type) ? c.interrupteurs : c.points).push(o.id);
+    parNom.set(nom, c);
+  }
+  for (const c of parNom.values()) {
+    const n = c.interrupteurs.length;
+    const simples = objets.filter((o) => c.interrupteurs.includes(o.id) && o.type === 'inter').length;
+    if (!n) c.alertes.push('aucun interrupteur relié');
+    if (!c.points.length) c.alertes.push('aucun point lumineux relié');
+    if (n === 2 && simples) c.alertes.push('2 commandes : il faut deux va-et-vient, pas des interrupteurs simples');
+    if (n >= 3) c.alertes.push(`${n} commandes : boutons-poussoirs et télérupteur au tableau (va-et-vient impossible au-delà de 2)`);
+  }
+  return [...parNom.values()].sort((a, b) => a.nom.localeCompare(b.nom, 'fr', { numeric: true }));
+}
+
+/** Premier nom de commande libre : K1, K2… */
+export function prochaineCommande(objets: Objet[]): string {
+  const pris = new Set(objets.map((o) => o.props.commande?.trim()));
+  let i = 1;
+  while (pris.has(`K${i}`)) i++;
+  return `K${i}`;
+}
+
 // ---------- Réseaux : tronçons d'un même type reliés entre eux ----------
 export type Reseau = { type: string; liaisons: number[]; longueur: number; circuits: string[] };
 

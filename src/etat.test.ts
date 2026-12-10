@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Historique, aimanter, bilanCircuits, manquesPiece, reseaux, echelleDepuis, lireProjet, longueur, nomenclature } from './etat.ts';
+import { Historique, aimanter, bilanCircuits, commandes, prochaineCommande, manquesPiece, reseaux, echelleDepuis, lireProjet, longueur, nomenclature } from './etat.ts';
 
 const etage = {
   nom: 'RDC',
@@ -131,3 +131,24 @@ test('historique : borné, les plus anciennes actions sont oubliées', () => {
   assert.equal(n, Historique.MAX);
   assert.equal(dernier, '50');
 });
+
+test('commandes : interrupteurs et points lumineux reliés par nom, avec alertes', () => {
+  const o = (id: number, type: string, commande?: string) => ({ id, type, x: 0, y: 0, rot: 0, props: commande ? { commande } : {} });
+  const objets = [
+    o(1, 'vaetvient', 'K1'), o(2, 'vaetvient', 'K1'), o(3, 'lumiere', 'K1'), // va-et-vient correct
+    o(4, 'inter', 'K2'), o(5, 'inter', 'K2'), o(6, 'spot', 'K2'), // deux simples : alerte
+    o(7, 'inter', 'K10'), o(8, 'vaetvient', 'K10'), o(9, 'inter', 'K10'), // trois commandes, sans lumière
+    o(10, 'prise16', 'K1'), // une prise n'entre pas dans une commande
+    o(11, 'inter'), // sans commande
+  ];
+  const c = commandes(objets);
+  assert.deepEqual(c.map((x) => x.nom), ['K1', 'K2', 'K10']); // tri numérique
+  assert.deepEqual(c[0], { nom: 'K1', interrupteurs: [1, 2], points: [3], alertes: [] });
+  assert.match(c[1].alertes.join(), /deux va-et-vient/);
+  assert.equal(c[2].alertes.length, 2);
+  assert.match(c[2].alertes.join(), /aucun point lumineux/);
+  assert.match(c[2].alertes.join(), /télérupteur/);
+  assert.equal(prochaineCommande(objets), 'K3');
+  assert.equal(prochaineCommande([]), 'K1');
+});
+
