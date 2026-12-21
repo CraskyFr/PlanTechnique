@@ -7,7 +7,7 @@ export type OuvertureDessin = { debut: number; fin: number; type: string; nom: s
 
 const L = 2000, H = 1414; // A4 paysage, ~170 dpi
 // Hauteurs types (pas de donnée sur le plan) : affichées comme telles sur la page.
-export const OUVERTURE: Record<string, [number, number]> = { porte: [0, 2.15], passage: [0, 2.15], fenetre: [0.95, 2.15] };
+export const OUVERTURE: Record<string, [number, number]> = { porte: [0, 2.15], passage: [0, 2.15], fenetre: [1, 2.2] } // fenêtre : allège 1 m, 1,20 m de haut;
 // Radiateur en fonte classique (hauteurs types, comme les ouvertures) : largeur par défaut, hauteur, axe depuis le sol.
 export const RADIATEUR = { largeur: 0.8, hauteur: 0.6, axe: 0.42 };
 const virgule = (v: number, n = 2) => v.toFixed(n).replace('.', ',');
