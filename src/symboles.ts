@@ -62,9 +62,10 @@ export const SYMBOLES: Record<string, Symbole> = {
   // Ouverture sans menuiserie : seulement les deux tableaux ; sépare les pièces pour les cotes.
   passage: { calque: 'structure', nom: 'Passage', d: 'M0 8 V16 M24 8 V16', mural: 140 },
 
+  // Prises 2P+T (obligatoire en France) : demi-cercle, trait de terre au sommet, trait de raccordement vers le mur.
   // Hauteurs usuelles (axe du boîtier) : prises 30 cm, commandes 110 cm, thermostat 150 cm.
-  prise16: { calque: 'elec', nom: 'Prise 16 A', d: 'M5 16 A7 7 0 0 1 19 16 M12 9 V3', hauteur: 30 },
-  prise32: { calque: 'elec', nom: 'Prise 32 A', d: 'M3 15 A9 9 0 0 1 21 15 M12 6 V1', texte: '32' },
+  prise16: { calque: 'elec', nom: 'Prise 16 A', d: 'M5 16 A7 7 0 0 1 19 16 M8 9 H16 M12 9 V3', hauteur: 30 },
+  prise32: { calque: 'elec', nom: 'Prise 32 A', d: 'M3 15 A9 9 0 0 1 21 15 M7 6 H17 M12 6 V1', texte: '32' },
   inter: { calque: 'elec', nom: 'Interrupteur', d: 'M5 17 a3 3 0 1 0 6 0 a3 3 0 1 0 -6 0 M9.9 14.7 L18 5 L21 7.5', hauteur: 110 },
   vaetvient: {
     calque: 'elec',
@@ -80,8 +81,8 @@ export const SYMBOLES: Record<string, Symbole> = {
   },
   spot: { calque: 'elec', nom: 'Spot encastré', d: 'M7 12 a5 5 0 1 0 10 0 a5 5 0 1 0 -10 0 M8.5 8.5 L15.5 15.5 M15.5 8.5 L8.5 15.5', libre: true },
   // Lave-linge, lave-vaisselle, four, sèche-linge… : un circuit dédié chacun.
-  priseSpe: { calque: 'elec', nom: 'Prise spécialisée', d: 'M5 16 A7 7 0 0 1 19 16 M12 9 V3', texte: 'S', hauteur: 30 },
-  priseExt: { calque: 'elec', nom: 'Prise extérieure', d: 'M5 16 A7 7 0 0 1 19 16 M12 9 V3', texte: 'EXT', hauteur: 30 },
+  priseSpe: { calque: 'elec', nom: 'Prise spécialisée', d: 'M5 16 A7 7 0 0 1 19 16 M8 9 H16 M12 9 V3', texte: 'S', hauteur: 30 },
+  priseExt: { calque: 'elec', nom: 'Prise extérieure', d: 'M5 16 A7 7 0 0 1 19 16 M8 9 H16 M12 9 V3', texte: 'EXT', hauteur: 30 },
   sortieCable: { calque: 'elec', nom: 'Sortie de câble', d: 'M12 2 V10 M6 10 H18 L12 20 Z' },
   voletRoulant: { calque: 'elec', nom: 'Commande volet roulant', d: RECT, texte: 'VR', hauteur: 110 },
   daaf: { calque: 'elec', nom: 'Détecteur de fumée', d: CERCLE, texte: 'DF', libre: true }, // obligatoire, au plafond
