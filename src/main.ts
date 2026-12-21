@@ -6,7 +6,7 @@ import { echelleDepuisCotes, effacerCotes } from './cotes.ts';
 import { calculerCotes, type Analyse, type Salle, type Trait } from './cotesAuto.ts';
 import { pdfDepuisJpeg, pdfDepuisJpegs } from './pdf.ts';
 import { elevations, type Face, type Segment } from './elevation.ts';
-import { dessinerElevation, OUVERTURE } from './dessinElevation.ts';
+import { dessinerElevation, OUVERTURE, RADIATEUR } from './dessinElevation.ts';
 import { pdfUnifilaire } from './unifilaire.ts';
 import { ecrirePrix, lirePrix, sauvegarde } from './stockage.ts';
 import { annoncer, demanderAccord, demanderTexte } from './dialogues.ts';
@@ -35,7 +35,7 @@ function champs(c: Objet | Liaison): string[][] {
     ['hauteur', 'Hauteur de pose (cm)', ''],
     ['repere', 'Circuit / repère', ''],
     ...(reliable(c.type) ? [['commande', 'Commande reliée (ex. K1)', '']] : []),
-    ...(s.calque === 'chauffage' && c.type === 'radiateur' ? [['puissance', 'Puissance (W)', '']] : []),
+    ...(c.type === 'radiateur' ? [['largeur', 'Largeur (cm)', String(RADIATEUR.largeur * 100)], ['puissance', 'Puissance (W)', '']] : []),
   ];
 }
 
@@ -1423,14 +1423,18 @@ function facesDuPlan(): Face[] | null {
   // Comme à la pose (plaquerAuMur) : le centre d'un symbole plaqué est à une demi-boîte de la face du mur.
   return elevations(segments, ouvertures, projet.objets.filter(contreUnMur), cotesCache.numero, e, (B * projet.taille) / 2);
 }
+// Hauteur de pose (m) ; un radiateur sans hauteur saisie est à la hauteur d'une fonte classique.
+const hauteurDe = (o: Objet) => (nombre(o.props.hauteur, 0) || (o.type === 'radiateur' ? RADIATEUR.axe * 100 : 0)) / 100 || null;
+// Largeur et hauteur réelles (m) en vue de face : radiateur seulement, les autres sont des symboles.
+const tailleFace = (o: Objet): [number, number] | undefined => (o.type === 'radiateur' ? [nombre(o.props.largeur, RADIATEUR.largeur * 100) / 100, RADIATEUR.hauteur] : undefined);
 const VUES = { haut: 'mur du haut', bas: 'mur du bas', gauche: 'mur de gauche', droite: 'mur de droite' };
 function dessinFace(f: Face) {
   const salle = cotesCache?.salles.find((s) => s.num === f.piece), type = salle && typePiece(salle);
   const titre = `P${f.piece}${type ? ` · ${TYPES_PIECES[type]}` : ''} — ${VUES[f.vue]} sur le plan`;
   const sousTitre = `${projet.nom} · longueur ${m2(f.longueur)} m · hauteur sous plafond ${m2(hsp())} m · vu depuis la pièce`;
   const elements = f.elements.map(({ id, abscisse }) => {
-    const o = projet.objets.find((o) => o.id === id)!, s = SYMBOLES[o.type], h = nombre(o.props.hauteur, 0);
-    return { abscisse, hauteur: h ? h / 100 : null, nom: s.nom, repere: o.props.repere, couleur: couleurs[s.calque], d: s.d, texte: s.texte };
+    const o = projet.objets.find((o) => o.id === id)!, s = SYMBOLES[o.type], h = hauteurDe(o);
+    return { abscisse, hauteur: h, nom: s.nom, repere: o.props.repere, couleur: couleurs[s.calque], d: s.d, texte: s.texte, taille: tailleFace(o) };
   });
   const ouv = f.ouvertures.map(({ id, debut, fin }) => {
     const o = projet.objets.find((o) => o.id === id)!;
@@ -1629,7 +1633,7 @@ function dessinerVueFace() {
   for (const ou of f.ouvertures) {
     const o = projet.objets.find((x) => x.id === ou.id);
     if (!o) continue;
-    const [b, h] = (OUVERTURE[o.type] ?? [0, 2.04]).map((v) => Math.min(v, H));
+    const [b, h] = (OUVERTURE[o.type] ?? [0, 2.15]).map((v) => Math.min(v, H));
     vfLayer.add(new Konva.Rect({ x: X(ou.debut), y: Y(h), width: (ou.fin - ou.debut) * k, height: (h - b) * k, fill: o.type === 'fenetre' ? '#e0f2fe' : '#fff', stroke: '#374151', strokeWidth: 2, dash: o.type === 'passage' ? [8, 6] : undefined, listening: false }));
     vfLayer.add(new Konva.Text({ x: X(ou.debut), y: Y(h) - 18, width: (ou.fin - ou.debut) * k, align: 'center', text: `${SYMBOLES[o.type].nom} ${cm(ou.fin - ou.debut)}`, fontSize: 12, fill: '#374151', listening: false }));
   }
@@ -1641,15 +1645,22 @@ function dessinerVueFace() {
   for (const { id, abscisse } of f.elements) {
     const o = projet.objets.find((x) => x.id === id);
     if (!o) continue;
-    const s = SYMBOLES[o.type], couleur = couleurs[s.calque], hv = nombre(o.props.hauteur, 0), h = hv ? hv / 100 : null;
+    const s = SYMBOLES[o.type], couleur = couleurs[s.calque], h = hauteurDe(o), reel = tailleFace(o);
     const g = new Konva.Group({ x: X(abscisse), y: Y(h ?? Math.min(1, H / 2)), draggable: true, dragBoundFunc: borne });
     const choisi = id === vfSel;
-    g.add(new Konva.Rect({ x: -taille / 2, y: -taille / 2, width: taille, height: taille, fill: '#fff', stroke: choisi ? '#2563eb' : '#e5e7eb', strokeWidth: choisi ? 2.5 : 1, cornerRadius: 3 }));
-    const dessin = new Konva.Group({ x: -taille / 2, y: -taille / 2, scale: { x: taille / B, y: taille / B } });
-    dessin.add(new Konva.Path({ data: s.d, stroke: couleur, strokeWidth: 1.6, lineCap: 'round', lineJoin: 'round' }));
-    if (s.texte) dessin.add(new Konva.Text({ width: B, height: B, align: 'center', verticalAlign: 'middle', text: s.texte, fontSize: 7, fontStyle: 'bold', fill: couleur }));
-    g.add(dessin);
-    const texte = new Konva.Text({ x: -70, y: taille / 2 + 4, width: 140, align: 'center', text: etiquette(abscisse, h) + (o.props.repere ? `\n${o.props.repere}` : ''), fontSize: 12, fontStyle: 'bold', fill: h === null ? '#ea580c' : '#111827', listening: false });
+    const [lw, lh] = reel ? [reel[0] * k, reel[1] * k] : [taille, taille];
+    g.add(new Konva.Rect({ x: -lw / 2, y: -lh / 2, width: lw, height: lh, fill: '#fff', stroke: choisi ? '#2563eb' : reel ? couleur : '#e5e7eb', strokeWidth: choisi ? 2.5 : reel ? 2 : 1, cornerRadius: 3 }));
+    if (reel) {
+      // Radiateur en fonte à l'échelle : un élément tous les 6 cm environ.
+      const n = Math.max(2, Math.round(reel[0] / 0.06));
+      for (let j = 1; j < n; j++) g.add(new Konva.Line({ points: [-lw / 2 + (j * lw) / n, -lh / 2 + 4, -lw / 2 + (j * lw) / n, lh / 2 - 4], stroke: couleur, strokeWidth: 1 }));
+    } else {
+      const dessin = new Konva.Group({ x: -taille / 2, y: -taille / 2, scale: { x: taille / B, y: taille / B } });
+      dessin.add(new Konva.Path({ data: s.d, stroke: couleur, strokeWidth: 1.6, lineCap: 'round', lineJoin: 'round' }));
+      if (s.texte) dessin.add(new Konva.Text({ width: B, height: B, align: 'center', verticalAlign: 'middle', text: s.texte, fontSize: 7, fontStyle: 'bold', fill: couleur }));
+      g.add(dessin);
+    }
+    const texte = new Konva.Text({ x: -70, y: lh / 2 + 4, width: 140, align: 'center', text: etiquette(abscisse, h) + (o.props.repere ? `\n${o.props.repere}` : ''), fontSize: 12, fontStyle: 'bold', fill: h === null ? '#ea580c' : '#111827', listening: false });
     g.add(texte);
     g.on('mouseenter', () => (conteneurVf.style.cursor = 'move'));
     g.on('mouseleave', () => (conteneurVf.style.cursor = vfOutil ? 'crosshair' : ''));

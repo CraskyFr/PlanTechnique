@@ -102,7 +102,8 @@ export const SYMBOLES: Record<string, Symbole> = {
   chauffeeau: { calque: 'eau', nom: 'Chauffe-eau', d: CARRE, texte: 'CE' },
   vanne: { calque: 'eau', nom: 'Vanne', d: 'M4 6 L20 18 V6 L4 18 Z', libre: true }, // sur un tuyau
 
-  radiateur: { calque: 'chauffage', nom: 'Radiateur', d: 'M2 8 H22 V16 H2 Z M7 8 V16 M12 8 V16 M17 8 V16' },
+  // Fonte classique : 60 cm de haut, 12 cm au-dessus du sol, soit l'axe à 42 cm (dessiné ainsi en vue de face).
+  radiateur: { calque: 'chauffage', nom: 'Radiateur', d: 'M2 8 H22 V16 H2 Z M7 8 V16 M12 8 V16 M17 8 V16', hauteur: 42 },
   pac: { calque: 'chauffage', nom: 'Pompe à chaleur', d: CARRE, texte: 'PAC' },
   chaudiere: { calque: 'chauffage', nom: 'Chaudière', d: CARRE, texte: 'CH' },
   thermostat: { calque: 'chauffage', nom: 'Thermostat', d: CERCLE, texte: 'T', hauteur: 150 },

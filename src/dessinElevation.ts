@@ -1,12 +1,15 @@
 // Dessin d'une élévation (un mur de pièce vu de face) sur un canevas A4 paysage, pour l'écran et le PDF.
 // Les distances et hauteurs sont écrites en clair : le PDF est ajusté à la page, pas à une échelle ronde.
 
-export type ElementDessin = { abscisse: number; hauteur: number | null; nom: string; repere?: string; couleur: string; d: string; texte?: string };
+// taille : largeur et hauteur réelles (m) d'un équipement dessiné à l'échelle (radiateur), sinon symbole.
+export type ElementDessin = { abscisse: number; hauteur: number | null; nom: string; repere?: string; couleur: string; d: string; texte?: string; taille?: [number, number] };
 export type OuvertureDessin = { debut: number; fin: number; type: string; nom: string };
 
 const L = 2000, H = 1414; // A4 paysage, ~170 dpi
 // Hauteurs types (pas de donnée sur le plan) : affichées comme telles sur la page.
-export const OUVERTURE: Record<string, [number, number]> = { porte: [0, 2.04], passage: [0, 2.04], fenetre: [0.95, 2.15] };
+export const OUVERTURE: Record<string, [number, number]> = { porte: [0, 2.15], passage: [0, 2.15], fenetre: [0.95, 2.15] };
+// Radiateur en fonte classique (hauteurs types, comme les ouvertures) : largeur par défaut, hauteur, axe depuis le sol.
+export const RADIATEUR = { largeur: 0.8, hauteur: 0.6, axe: 0.42 };
 const virgule = (v: number, n = 2) => v.toFixed(n).replace('.', ',');
 
 /** `longueur` et `hsp` en mètres ; abscisses depuis l'angle gauche, hauteurs depuis le sol fini. */
@@ -81,7 +84,7 @@ export function dessinerElevation(titre: string, sousTitre: string, longueur: nu
 
   // Portes et fenêtres, à leurs hauteurs types.
   for (const o of ouvertures) {
-    const [b, h] = OUVERTURE[o.type] ?? [0, 2.04];
+    const [b, h] = OUVERTURE[o.type] ?? [0, 2.15];
     const [bas, hautO] = [Math.min(b, hsp), Math.min(h, hsp)];
     g.fillStyle = o.type === 'fenetre' ? '#e0f2fe' : '#fff';
     g.fillRect(X(o.debut), Y(hautO), (o.fin - o.debut) * k, (hautO - bas) * k);
@@ -109,6 +112,19 @@ export function dessinerElevation(titre: string, sousTitre: string, longueur: nu
     g.lineTo(x, sol + 20);
     g.stroke();
     g.setLineDash([]);
+    if (el.taille) {
+      // À l'échelle : un élément de fonte tous les 6 cm environ.
+      const [lw, lh] = [el.taille[0] * k, el.taille[1] * k], n = Math.max(2, Math.round(el.taille[0] / 0.06));
+      g.fillStyle = '#fff';
+      g.fillRect(x - lw / 2, y - lh / 2, lw, lh);
+      g.strokeStyle = el.couleur;
+      g.lineWidth = 2;
+      g.strokeRect(x - lw / 2, y - lh / 2, lw, lh);
+      g.lineWidth = 1;
+      g.beginPath();
+      for (let j = 1; j < n; j++) (g.moveTo(x - lw / 2 + (j * lw) / n, y - lh / 2 + 4), g.lineTo(x - lw / 2 + (j * lw) / n, y + lh / 2 - 4));
+      g.stroke();
+    } else {
     g.save();
     g.translate(x - taille / 2, y - taille / 2);
     g.scale(taille / 24, taille / 24);
@@ -125,6 +141,7 @@ export function dessinerElevation(titre: string, sousTitre: string, longueur: nu
       g.fillText(el.texte, 12 - g.measureText(el.texte).width / 2, 14.5);
     }
     g.restore();
+    }
 
     const lignes = lignesDe(el);
     const r = rangs[i], yt = sol + 50 + r * 86;
