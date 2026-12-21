@@ -158,3 +158,33 @@ export function elevations(segments: Segment[], ouvertures: Ouverture[], equipem
   }
   return brouillons.map(({ al: _a, cote: _c, g: _g, h: _h, abscisse: _f, ...f }) => ({ ...f, elements: f.elements.sort((a, b) => a.abscisse - b.abscisse) }));
 }
+
+/**
+ * Murs d'une pièce dans l'ordre où on les voit en tournant vers la droite (sens des aiguilles d'une montre sur le
+ * plan) : le suivant commence à l'angle où le précédent finit. Départ : le mur du haut le plus à gauche.
+ */
+export function tourDePiece<T extends Face>(faces: T[], e: number): T[] {
+  const bout = (f: Face, fin: boolean) => {
+    const t = fin ? f.longueur / e : 0;
+    return { x: f.ox + f.ux * t + f.nx * f.demi, y: f.oy + f.uy * t + f.ny * f.demi };
+  };
+  const reste = [...faces], ordre: T[] = [];
+  while (reste.length) {
+    const hauts = reste.filter((f) => f.vue === 'haut').sort((a, b) => bout(a, false).x - bout(b, false).x);
+    let f = hauts[0] ?? reste[0];
+    while (f) {
+      ordre.push(f);
+      reste.splice(reste.indexOf(f), 1);
+      const fin = bout(f, true), d = (g: Face) => Math.hypot(bout(g, false).x - fin.x, bout(g, false).y - fin.y);
+      const suivant = reste.sort((a, b) => d(a) - d(b))[0];
+      f = suivant && d(suivant) * e < 0.8 ? suivant : undefined!; // au-delà de 80 cm : pas le même angle
+    }
+  }
+  return ordre;
+}
+
+/** Positions (m) d'une chaîne de cotes le long d'un mur : les angles et les points donnés, triés, sans doublon. */
+export function chaineCotes(longueur: number, points: number[]): number[] {
+  const p = [0, longueur, ...points.map((x) => Math.max(0, Math.min(longueur, x)))].sort((a, b) => a - b);
+  return p.filter((x, i) => i === 0 || x - p[i - 1] > 0.005);
+}

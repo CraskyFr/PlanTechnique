@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { elevations } from './elevation.ts';
+import { chaineCotes, elevations, tourDePiece } from './elevation.ts';
 
 // Mur horizontal de 4 m (1 px = 1 cm) coupé par une fenêtre de 1 m en son milieu ; une cloison descend du milieu.
 // Sous le mur (y > 0) : pièce 1 à gauche de la cloison, pièce 2 à droite ; au-dessus (y < 0) : pièce 3.
@@ -85,4 +85,16 @@ test('élévation : la géométrie de la face ramène chaque abscisse à sa plac
       proche(((q.x - f.ox) * f.ux + (q.y - f.oy) * f.uy) * 0.01, abscisse);
       assert.ok((q.x - f.ox) * f.nx + (q.y - f.oy) * f.ny > f.demi);
     }
+});
+
+test('élévation : tour de la pièce dans le sens des aiguilles d\'une montre, et chaîne de cotes', () => {
+  // Pièce de 4 m × 3 m fermée par quatre cloisons.
+  const murs = [
+    { x1: 0, y1: 0, x2: 400, y2: 0, demi: 5 }, { x1: 400, y1: 0, x2: 400, y2: 300, demi: 5 },
+    { x1: 400, y1: 300, x2: 0, y2: 300, demi: 5 }, { x1: 0, y1: 300, x2: 0, y2: 0, demi: 5 },
+  ];
+  const dedans = (x: number, y: number) => (x > 8 && x < 392 && y > 8 && y < 292 ? 1 : x < -8 || x > 408 || y < -8 || y > 308 ? -1 : 0);
+  const tour = tourDePiece(elevations(murs, [], [], dedans, 0.01, 10).filter((f) => f.piece === 1), 0.01);
+  assert.deepEqual(tour.map((f) => f.vue), ['haut', 'droite', 'bas', 'gauche']);
+  assert.deepEqual(chaineCotes(3, [1.2, 0.5, 1.2, 4]), [0, 0.5, 1.2, 3]);
 });
