@@ -6,7 +6,7 @@ export type OuvertureDessin = { debut: number; fin: number; type: string; nom: s
 
 const L = 2000, H = 1414; // A4 paysage, ~170 dpi
 // Hauteurs types (pas de donnée sur le plan) : affichées comme telles sur la page.
-const OUVERTURE: Record<string, [number, number]> = { porte: [0, 2.04], passage: [0, 2.04], fenetre: [0.95, 2.15] };
+export const OUVERTURE: Record<string, [number, number]> = { porte: [0, 2.04], passage: [0, 2.04], fenetre: [0.95, 2.15] };
 const virgule = (v: number, n = 2) => v.toFixed(n).replace('.', ',');
 
 /** `longueur` et `hsp` en mètres ; abscisses depuis l'angle gauche, hauteurs depuis le sol fini. */

@@ -76,3 +76,13 @@ test('élévation : la cloison a deux faces, gauche et droite, avec les angles d
   const vues = faces.filter((f) => f.piece !== 3).map((f) => `${f.piece}:${f.vue}`).sort();
   assert.deepEqual(vues, ['1:droite', '1:haut', '2:gauche', '2:haut']);
 });
+
+test('élévation : la géométrie de la face ramène chaque abscisse à sa place sur le plan (vue de face éditable)', () => {
+  for (const f of [face(1), face(2), face(3)])
+    for (const { id, abscisse } of f.elements) {
+      const q = equipements.find((x) => x.id === id)!;
+      // le long du mur : même abscisse ; en travers : du côté de la pièce, à plus d'une demi-épaisseur de l'axe
+      proche(((q.x - f.ox) * f.ux + (q.y - f.oy) * f.uy) * 0.01, abscisse);
+      assert.ok((q.x - f.ox) * f.nx + (q.y - f.oy) * f.ny > f.demi);
+    }
+});

@@ -6,7 +6,7 @@ import { echelleDepuisCotes, effacerCotes } from './cotes.ts';
 import { calculerCotes, type Analyse, type Salle, type Trait } from './cotesAuto.ts';
 import { pdfDepuisJpeg, pdfDepuisJpegs } from './pdf.ts';
 import { elevations, type Face, type Segment } from './elevation.ts';
-import { dessinerElevation } from './dessinElevation.ts';
+import { dessinerElevation, OUVERTURE } from './dessinElevation.ts';
 import { pdfUnifilaire } from './unifilaire.ts';
 import { ecrirePrix, lirePrix, sauvegarde } from './stockage.ts';
 import { annoncer, demanderAccord, demanderTexte } from './dialogues.ts';
@@ -229,6 +229,7 @@ function dessinerCommandes(k: number) {
 }
 
 function rendre() {
+  facesCache = null;
   for (const c of CALQUES) groupes[c.id].destroyChildren();
   tr.nodes([]);
   const k = projet.taille;
@@ -314,6 +315,7 @@ function rendre() {
 
 // ---------- Cotes automatiques ----------
 let cotesCache: ({ cle: string } & Analyse) | null = null;
+let facesCache: Face[] | null = null; // faces de murs (vue de face), recalculées au besoin après chaque rendu
 
 // Pièces, portes, fenêtres et cloisons, toutes dans le calque « Cotes automatiques ».
 function rendreCotesAuto() {
@@ -1459,14 +1461,295 @@ function exporterElevations() {
   const absents = projet.objets.filter((o) => contreUnMur(o) && !places.has(o.id)).length;
   if (absents) annoncer(`${absents} équipement${absents > 1 ? 's' : ''} hors élévations : contre une façade extérieure, loin d'une cloison, ou dans une pièce non fermée.`);
 }
+/** Bouton « Élévation du mur » des Propriétés : la vue de face du mur qui porte cet équipement. */
 function voirElevation(id: number) {
   if (!projet.echelle) return annoncer("Calibrez d'abord l'échelle du plan : les élévations sont cotées en mètres.");
-  const f = facesDuPlan()?.find((f) => f.elements.some((x) => x.id === id));
+  const f = faces().find((f) => f.elements.some((x) => x.id === id));
   if (!f) return annoncer("Cet équipement n'est rattaché à aucun mur de pièce : trop loin d'une cloison, ou pièce non fermée.");
-  $<HTMLImageElement>('elevation-img').src = dessinFace(f).toDataURL('image/png');
-  $('b-elevation-pdf').onclick = () => pdfFaces([f], 'elevation-');
-  $<HTMLDialogElement>('elevation').showModal();
+  ouvrirVueFace(f, id);
 }
+
+// ---------- Vue de face éditable : survol d'un mur → bouton ; poser, déplacer, régler la hauteur en 2D ----------
+// Le plan reste la seule source : un équipement posé ou déplacé ici est un objet du plan (position le long du mur,
+// props.hauteur), et la vue est recalculée à partir du plan après chaque modification.
+const faces = () => (facesCache ??= facesDuPlan() ?? []);
+const demiBoite = () => (B * projet.taille) / 2;
+const milieuFace = (f: Face) => ({ x: f.ox + (f.ux * f.longueur) / 2 / projet.echelle!, y: f.oy + (f.uy * f.longueur) / 2 / projet.echelle! });
+
+/** Face de mur sous le pointeur : dans l'épaisseur du mur, ou à moins de 25 cm devant, côté pièce. */
+function faceSous(p: Point): Face | null {
+  const e = projet.echelle;
+  if (!e) return null;
+  let meilleure: Face | null = null, ecart = Infinity;
+  for (const f of faces()) {
+    const t = ((p.x - f.ox) * f.ux + (p.y - f.oy) * f.uy) * e;
+    const d = (p.x - f.ox) * f.nx + (p.y - f.oy) * f.ny; // px depuis l'axe du mur, positif côté pièce
+    if (t < 0 || t > f.longueur || d < -1 || d > f.demi + 0.25 / e) continue;
+    if (Math.abs(d - f.demi) < ecart) [meilleure, ecart] = [f, Math.abs(d - f.demi)];
+  }
+  return meilleure;
+}
+
+const murSurvole = new Konva.Group({ listening: false });
+layer.add(murSurvole);
+let faceSurvolee: Face | null = null, minuterieMur = 0;
+const boutonVueFace = $<HTMLButtonElement>('b-vue-face');
+function montrerMur(f: Face, p: Point) {
+  if (f === faceSurvolee) return clearTimeout(minuterieMur);
+  clearTimeout(minuterieMur);
+  faceSurvolee = f;
+  const e = projet.echelle!, s = 1 / stage.scaleX(), L = f.longueur / e;
+  const [ax, ay] = [f.ox + f.nx * f.demi, f.oy + f.ny * f.demi];
+  murSurvole.destroyChildren();
+  murSurvole.add(new Konva.Line({ points: [ax, ay, ax + f.ux * L, ay + f.uy * L], stroke: '#2563eb', strokeWidth: 5 * s, opacity: 0.45, lineCap: 'round' }));
+  layer.batchDraw();
+  // Bouton côté pièce, à hauteur du pointeur le long du mur : à portée de souris.
+  const t = Math.max(0, Math.min(L, (p.x - f.ox) * f.ux + (p.y - f.oy) * f.uy));
+  const ecran = layer.getAbsoluteTransform().point({ x: f.ox + f.ux * t + f.nx * (f.demi + 14 * s), y: f.oy + f.uy * t + f.ny * (f.demi + 14 * s) });
+  boutonVueFace.hidden = false;
+  const r = boutonVueFace.getBoundingClientRect();
+  Object.assign(boutonVueFace.style, { left: `${ecran.x - r.width / 2 + f.nx * r.width * 0.45}px`, top: `${ecran.y - r.height / 2 + f.ny * r.height * 0.6}px` });
+}
+function cacherMur() {
+  faceSurvolee = null;
+  boutonVueFace.hidden = true;
+  murSurvole.destroyChildren();
+  layer.batchDraw();
+}
+stage.on('mousemove', () => {
+  const p = layer.getRelativePointerPosition();
+  if (!p || outil || calib || cadre || relierDepuis || trace.length || !projet.echelle) return cacherMur();
+  const f = faceSous(p);
+  if (f) montrerMur(f, p);
+  else if (faceSurvolee) {
+    clearTimeout(minuterieMur);
+    minuterieMur = window.setTimeout(cacherMur, 700);
+  }
+});
+stage.on('dragstart wheel', cacherMur);
+boutonVueFace.onmouseenter = () => clearTimeout(minuterieMur);
+boutonVueFace.onmouseleave = () => (minuterieMur = window.setTimeout(cacherMur, 400));
+boutonVueFace.onclick = () => {
+  const f = faceSurvolee;
+  cacherMur();
+  if (f) ouvrirVueFace(f);
+};
+
+const dialogueFace = $<HTMLDialogElement>('vue-face');
+const vfStage = new Konva.Stage({ container: $<HTMLDivElement>('vf-canevas'), width: 10, height: 10 });
+const vfLayer = new Konva.Layer();
+vfStage.add(vfLayer);
+let vfFace: Face | null = null, vfOutil: string | null = null, vfSel: number | null = null;
+const POSABLES = Object.keys(SYMBOLES).filter((t) => contreUnMur({ type: t } as Objet));
+
+function ouvrirVueFace(f: Face, choisi: number | null = null) {
+  [vfFace, vfOutil, vfSel] = [f, null, choisi];
+  selectionner(null);
+  dialogueFace.showModal();
+  majVfPalette();
+  dessinerVueFace();
+}
+dialogueFace.addEventListener('close', () => {
+  vfFace = null;
+  rendre(); // le plan montre déjà tout ce qui a été posé ou déplacé ici
+});
+$('vf-retour').onclick = () => dialogueFace.close();
+addEventListener('resize', () => vfFace && dessinerVueFace());
+
+/** Après une modification : la même face, recalculée (le mur le plus proche, dans le même sens de vue). */
+function retrouverFace() {
+  if (!vfFace) return;
+  const m = milieuFace(vfFace);
+  const proches = faces().filter((f) => f.vue === vfFace!.vue).map((f) => ({ f, d: Math.hypot(milieuFace(f).x - m.x, milieuFace(f).y - m.y) }));
+  vfFace = proches.sort((a, b) => a.d - b.d)[0]?.f ?? vfFace;
+}
+
+/** Place l'équipement sur le plan à `abscisse` (m) le long de la face, contre le mur comme à la pose. */
+function placerSurFace(o: Objet, f: Face, abscisse: number) {
+  const e = projet.echelle!, marge = demiBoite() * e;
+  // Pas collé dans l'angle : il serait plaqué contre le mur perpendiculaire.
+  const a = Math.max(Math.min(marge, f.longueur / 2), Math.min(f.longueur - marge, abscisse)) / e, recul = f.demi + demiBoite();
+  Object.assign(o, { x: f.ox + f.ux * a + f.nx * recul, y: f.oy + f.uy * a + f.ny * recul, rot: ((Math.atan2(-f.nx, f.ny) * 180) / Math.PI + 360) % 360 });
+  caler(o);
+  suivre(o);
+}
+
+function apresModifVf() {
+  valider();
+  rendre();
+  retrouverFace();
+  dessinerVueFace();
+}
+
+function majVfPalette() {
+  const icone = (t: string) => {
+    const s = SYMBOLES[t];
+    return `<svg viewBox="0 0 ${B} ${B}" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="${s.d}"/>${s.texte ? `<text x="12" y="12" text-anchor="middle" dominant-baseline="central" font-size="7" font-weight="bold" fill="currentColor" stroke="none">${s.texte}</text>` : ''}</svg>`;
+  };
+  $('vf-palette').innerHTML =
+    `<p>Choisir, puis cliquer sur le mur à l'endroit et à la hauteur voulus. Glisser un équipement pour le déplacer.</p>` +
+    POSABLES.map((t) => `<button data-type="${t}" class="${t === vfOutil ? 'actif' : ''}" style="color:${couleurs[SYMBOLES[t].calque]}">${icone(t)}<span>${SYMBOLES[t].nom}</span></button>`).join('');
+}
+$('vf-palette').addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-type]');
+  if (!b) return;
+  vfOutil = b.dataset.type === vfOutil ? null : b.dataset.type!;
+  majVfPalette();
+  dessinerVueFace();
+});
+
+function dessinerVueFace() {
+  const f = vfFace;
+  if (!f) return;
+  const conteneurVf = $('vf-canevas');
+  vfStage.size({ width: conteneurVf.clientWidth, height: conteneurVf.clientHeight });
+  vfLayer.destroyChildren();
+  const H = hsp(), W = vfStage.width(), Ht = vfStage.height();
+  const [gauche, haut, bas] = [70, 60, 70];
+  const k = Math.max(10, Math.min((W - gauche - 40) / f.longueur, (Ht - haut - bas) / H)); // px par m
+  const sol = haut + H * k, X = (m: number) => gauche + m * k, Y = (h: number) => sol - h * k;
+  const cm = (m: number) => Math.round(m * 100);
+  const salle = cotesCache?.salles.find((s) => s.num === f.piece), type = salle && typePiece(salle);
+  $('vf-titre').textContent = `P${f.piece}${type ? ` · ${TYPES_PIECES[type]}` : ''} — ${VUES[f.vue]} sur le plan`;
+  $('vf-info').textContent = `${m2(f.longueur)} m × ${m2(H)} m sous plafond · vu depuis la pièce · ${f.elements.length} équipement${f.elements.length > 1 ? 's' : ''}`;
+
+  // Mur (cliquable pour poser), sol, règle des hauteurs, longueur.
+  const mur = new Konva.Rect({ x: X(0), y: Y(H), width: f.longueur * k, height: H * k, fill: '#f9fafb', stroke: '#9ca3af', dash: [10, 6] });
+  vfLayer.add(mur);
+  vfLayer.add(new Konva.Line({ points: [X(0) - 20, sol, X(f.longueur) + 20, sol], stroke: '#374151', strokeWidth: 4, listening: false }));
+  for (let h = 0; h <= H + 1e-9; h += 0.5) {
+    vfLayer.add(new Konva.Line({ points: [X(0) - 12, Y(h), X(0), Y(h)], stroke: '#9ca3af', listening: false }));
+    vfLayer.add(new Konva.Text({ x: X(0) - 56, y: Y(h) - 7, width: 40, align: 'right', text: String(cm(h)), fontSize: 13, fill: '#6b7280', listening: false }));
+  }
+  vfLayer.add(new Konva.Text({ x: X(0) - 56, y: Y(H) - 26, width: 40, align: 'right', text: 'cm', fontSize: 12, fill: '#6b7280', listening: false }));
+  vfLayer.add(new Konva.Arrow({ points: [X(0), haut - 28, X(f.longueur), haut - 28], pointerAtBeginning: true, pointerLength: 7, pointerWidth: 7, stroke: VIOLET, fill: VIOLET, listening: false }));
+  vfLayer.add(new Konva.Text({ x: X(0), y: haut - 48, width: f.longueur * k, align: 'center', text: `${m2(f.longueur)} m`, fontSize: 15, fontStyle: 'bold', fill: VIOLET, listening: false }));
+
+  // Portes et fenêtres, à leurs hauteurs types (aucune donnée de hauteur sur le plan).
+  for (const ou of f.ouvertures) {
+    const o = projet.objets.find((x) => x.id === ou.id);
+    if (!o) continue;
+    const [b, h] = (OUVERTURE[o.type] ?? [0, 2.04]).map((v) => Math.min(v, H));
+    vfLayer.add(new Konva.Rect({ x: X(ou.debut), y: Y(h), width: (ou.fin - ou.debut) * k, height: (h - b) * k, fill: o.type === 'fenetre' ? '#e0f2fe' : '#fff', stroke: '#374151', strokeWidth: 2, dash: o.type === 'passage' ? [8, 6] : undefined, listening: false }));
+    vfLayer.add(new Konva.Text({ x: X(ou.debut), y: Y(h) - 18, width: (ou.fin - ou.debut) * k, align: 'center', text: `${SYMBOLES[o.type].nom} ${cm(ou.fin - ou.debut)}`, fontSize: 12, fill: '#374151', listening: false }));
+  }
+
+  // Équipements : symbole à sa hauteur (orange : hauteur non renseignée, dessiné à 1 m), étiquette distance · hauteur.
+  const taille = Math.max(26, Math.min(44, 0.14 * k));
+  const etiquette = (a: number, h: number | null) => `${m2(a)} m · h ${h === null ? '?' : cm(h)}`;
+  const borne = (p: { x: number; y: number }) => ({ x: Math.max(X(0), Math.min(X(f.longueur), p.x)), y: Math.max(Y(H), Math.min(sol, p.y)) });
+  for (const { id, abscisse } of f.elements) {
+    const o = projet.objets.find((x) => x.id === id);
+    if (!o) continue;
+    const s = SYMBOLES[o.type], couleur = couleurs[s.calque], hv = nombre(o.props.hauteur, 0), h = hv ? hv / 100 : null;
+    const g = new Konva.Group({ x: X(abscisse), y: Y(h ?? Math.min(1, H / 2)), draggable: true, dragBoundFunc: borne });
+    const choisi = id === vfSel;
+    g.add(new Konva.Rect({ x: -taille / 2, y: -taille / 2, width: taille, height: taille, fill: '#fff', stroke: choisi ? '#2563eb' : '#e5e7eb', strokeWidth: choisi ? 2.5 : 1, cornerRadius: 3 }));
+    const dessin = new Konva.Group({ x: -taille / 2, y: -taille / 2, scale: { x: taille / B, y: taille / B } });
+    dessin.add(new Konva.Path({ data: s.d, stroke: couleur, strokeWidth: 1.6, lineCap: 'round', lineJoin: 'round' }));
+    if (s.texte) dessin.add(new Konva.Text({ width: B, height: B, align: 'center', verticalAlign: 'middle', text: s.texte, fontSize: 7, fontStyle: 'bold', fill: couleur }));
+    g.add(dessin);
+    const texte = new Konva.Text({ x: -70, y: taille / 2 + 4, width: 140, align: 'center', text: etiquette(abscisse, h) + (o.props.repere ? `\n${o.props.repere}` : ''), fontSize: 12, fontStyle: 'bold', fill: h === null ? '#ea580c' : '#111827', listening: false });
+    g.add(texte);
+    g.on('mouseenter', () => (conteneurVf.style.cursor = 'move'));
+    g.on('mouseleave', () => (conteneurVf.style.cursor = vfOutil ? 'crosshair' : ''));
+    g.on('dragstart', () => (vfSel = id));
+    // Pendant le glisser : distance et hauteur en direct, arrondies comme à l'arrivée (1 cm le long du mur, 5 cm en hauteur).
+    const lire = () => ({ a: Math.round(((g.x() - X(0)) / k) * 100) / 100, h: Math.round(((sol - g.y()) / k) * 20) / 20 });
+    g.on('dragmove', () => {
+      const { a, h } = lire();
+      texte.text(etiquette(a, h));
+    });
+    g.on('dragend', () => {
+      const { a, h } = lire();
+      o.props.hauteur = String(cm(h));
+      placerSurFace(o, f, a);
+      apresModifVf();
+    });
+    g.on('click tap', (ev) => {
+      ev.cancelBubble = true;
+      vfSel = id;
+      dessinerVueFace();
+    });
+    vfLayer.add(g);
+  }
+
+  // Clic sur le mur : pose de l'équipement choisi dans la palette, à cet endroit et à cette hauteur.
+  mur.on('click tap', () => {
+    const p = vfStage.getPointerPosition();
+    if (!p) return;
+    if (!vfOutil) {
+      vfSel = null;
+      return dessinerVueFace();
+    }
+    const o: Objet = { id: nouvelId(), type: vfOutil, x: 0, y: 0, rot: 0, props: { hauteur: String(Math.max(0, Math.round(((sol - p.y) / k) * 20) * 5)) } };
+    const circuit = $<HTMLInputElement>('circuit').value.trim();
+    if (circuit && SYMBOLES[vfOutil].calque === 'elec') o.props.repere = circuit;
+    placerSurFace(o, f, (p.x - X(0)) / k);
+    projet.objets.push(o);
+    vfSel = o.id;
+    apresModifVf();
+    if (!vfFace?.elements.some((x) => x.id === o.id)) annoncer('Posé sur le plan, mais rattaché à un autre mur (trop près de l\'angle ?).');
+  });
+  conteneurVf.style.cursor = vfOutil ? 'crosshair' : '';
+  vfLayer.draw();
+  majVfProps();
+}
+
+function majVfProps() {
+  const el = $('vf-props'), o = projet.objets.find((x) => x.id === vfSel);
+  if (!o || !vfFace?.elements.some((x) => x.id === o.id)) {
+    el.textContent = vfOutil ? `Cliquer sur le mur pour poser : ${SYMBOLES[vfOutil].nom}. Échap : arrêter.` : 'Cliquer sur un équipement pour le régler ; choisir un symbole à gauche pour en poser.';
+    return;
+  }
+  el.innerHTML = `<strong></strong><label>Hauteur (cm) <input type="number" min="0" step="1" data-vf="hauteur"></label><label>Circuit / repère <input type="text" data-vf="repere"></label><button class="danger" data-vf-action="supprimer">Supprimer</button>`;
+  el.querySelector('strong')!.textContent = SYMBOLES[o.type].nom;
+  for (const i of el.querySelectorAll<HTMLInputElement>('input[data-vf]')) i.value = o.props[i.dataset.vf!] ?? '';
+}
+$('vf-props').addEventListener('change', (e) => {
+  const i = e.target as HTMLInputElement, o = projet.objets.find((x) => x.id === vfSel);
+  if (!o || !i.dataset.vf) return;
+  if (i.value.trim()) o.props[i.dataset.vf] = i.value.trim();
+  else delete o.props[i.dataset.vf];
+  apresModifVf();
+});
+function supprimerVf() {
+  if (vfSel === null) return;
+  const id = vfSel;
+  projet.objets = projet.objets.filter((o) => o.id !== id);
+  for (const l of projet.liaisons) {
+    if (l.debut === id) delete l.debut;
+    if (l.fin === id) delete l.fin;
+  }
+  vfSel = null;
+  apresModifVf();
+  annoncer('Élément supprimé', true);
+}
+$('vf-props').addEventListener('click', (e) => {
+  if ((e.target as HTMLElement).closest('[data-vf-action="supprimer"]')) supprimerVf();
+});
+const annulerVf = (texte: string | null) => {
+  appliquer(texte);
+  retrouverFace();
+  dessinerVueFace();
+};
+$('vf-annuler').onclick = () => annulerVf(hist.annuler());
+$('vf-refaire').onclick = () => annulerVf(hist.refaire());
+$('vf-pdf').onclick = () => vfFace && pdfFaces([vfFace], 'elevation-');
+dialogueFace.addEventListener('keydown', (e) => {
+  const k = e.key.toLowerCase(), ctrl = e.ctrlKey || e.metaKey;
+  if (k === 'escape' && vfOutil) {
+    // 1er Échap : arrête la pose ; le suivant revient au plan.
+    e.preventDefault();
+    vfOutil = null;
+    majVfPalette();
+    return dessinerVueFace();
+  }
+  if (e.target instanceof HTMLInputElement) return;
+  if (ctrl && (k === 'y' || (k === 'z' && e.shiftKey))) (e.preventDefault(), annulerVf(hist.refaire()));
+  else if (ctrl && k === 'z') (e.preventDefault(), annulerVf(hist.annuler()));
+  else if (k === 'delete' || k === 'backspace') supprimerVf();
+});
 
 // Image de l'étage affiché, en pixels du plan. Seuls les calques visibles y figurent :
 // un export par corps de métier se fait en cochant/décochant.
@@ -1650,7 +1933,7 @@ function majProps() {
   actions.append(
     ...(liaison ? [] : [bouton('pivoter', 'Pivoter', 'Pivoter (R)')]),
     ...(!liaison && SYMBOLES[c.type].mural ? [bouton('miroir', 'Inverser les gonds', 'Inverser les gonds (M)')] : []),
-    ...(!liaison && contreUnMur(c as Objet) ? [bouton('elevation', 'Élévation du mur', 'Le mur de la pièce vu de face, avec ses équipements')] : []),
+    ...(!liaison && contreUnMur(c as Objet) ? [bouton('elevation', 'Vue de face du mur', 'Le mur de la pièce vu de face : déplacer, régler la hauteur, poser d\'autres équipements')] : []),
     bouton('dupliquer', 'Dupliquer', 'Dupliquer (Ctrl+D)'),
     bouton('supprimer', 'Supprimer', 'Supprimer (Suppr)', 'danger'),
   );
@@ -1894,7 +2177,6 @@ $('b-csv').onclick = exporterCsv;
 $('b-unifilaire').onclick = schemaUnifilaire;
 $('b-devis').onclick = exporterDevis;
 $('b-elevations').onclick = exporterElevations;
-$('b-elevation-fermer').onclick = () => $<HTMLDialogElement>('elevation').close();
 $('b-imprimer').onclick = imprimer;
 
 $('etage').onchange = (e) => changerEtage(Number((e.target as HTMLSelectElement).value));

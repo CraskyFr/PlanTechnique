@@ -13,6 +13,9 @@ export type Face = {
   longueur: number; // m, d'angle à angle
   elements: { id: number; abscisse: number }[]; // m depuis l'angle gauche
   ouvertures: { id: number; debut: number; fin: number }[]; // m
+  // Sur le plan (px) : point de l'axe du mur à l'abscisse 0, direction des abscisses croissantes, normale vers la
+  // pièce (vecteurs unitaires) et demi-épaisseur du mur. Point d'abscisse a : o + u·a/e ; face du mur : + n·demi.
+  ox: number; oy: number; ux: number; uy: number; nx: number; ny: number; demi: number;
 };
 
 const COLINEAIRE = 0.02; // écart d'angle toléré (rad) entre morceaux d'un même mur
@@ -101,6 +104,10 @@ export function elevations(segments: Segment[], ouvertures: Ouverture[], equipem
           piece: k,
           vue: Math.abs(vy) > Math.abs(vx) ? (vy < 0 ? 'haut' : 'bas') : vx < 0 ? 'gauche' : 'droite',
           longueur: (h - g) * e,
+          ...(() => {
+            const s0 = cote === 1 ? g : h;
+            return { ox: ref.ax + dx * s0, oy: ref.ay + dy * s0, ux: dx * cote, uy: dy * cote, nx: px * cote, ny: py * cote, demi: al.demi };
+          })(),
           elements: [],
           ouvertures: groupe
             .filter((m) => m.ouverture)
@@ -149,5 +156,5 @@ export function elevations(segments: Segment[], ouvertures: Ouverture[], equipem
       break;
     }
   }
-  return brouillons.map(({ piece, vue, longueur, elements, ouvertures: o }) => ({ piece, vue, longueur, elements: elements.sort((a, b) => a.abscisse - b.abscisse), ouvertures: o }));
+  return brouillons.map(({ al: _a, cote: _c, g: _g, h: _h, abscisse: _f, ...f }) => ({ ...f, elements: f.elements.sort((a, b) => a.abscisse - b.abscisse) }));
 }
