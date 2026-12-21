@@ -1581,7 +1581,7 @@ function voirElevation(id: number) {
 const faces = () => (facesCache ??= facesDuPlan() ?? []);
 const milieuFace = (f: Face) => ({ x: f.ox + (f.ux * f.longueur) / 2 / projet.echelle!, y: f.oy + (f.uy * f.longueur) / 2 / projet.echelle! });
 
-/** Face de mur sous le pointeur : dans l'épaisseur du mur, ou à moins de 25 cm devant, côté pièce. */
+/** Face de mur sous le pointeur : dans l'épaisseur du mur (une façade n'a qu'une face), ou à moins de 25 cm devant. */
 function faceSous(p: Point): Face | null {
   const e = projet.echelle;
   if (!e) return null;
@@ -1589,54 +1589,64 @@ function faceSous(p: Point): Face | null {
   for (const f of faces()) {
     const t = ((p.x - f.ox) * f.ux + (p.y - f.oy) * f.uy) * e;
     const d = (p.x - f.ox) * f.nx + (p.y - f.oy) * f.ny; // px depuis l'axe du mur, positif côté pièce
-    if (t < 0 || t > f.longueur || d < -1 || d > f.demi + 0.25 / e) continue;
+    if (t < 0 || t > f.longueur || d < -f.demi - 1 || d > f.demi + 0.25 / e) continue; // tout le mur épais compte
     if (Math.abs(d - f.demi) < ecart) [meilleure, ecart] = [f, Math.abs(d - f.demi)];
   }
   return meilleure;
 }
 
-const murSurvole = new Konva.Group({ listening: false });
-layer.add(murSurvole);
-let faceSurvolee: Face | null = null, minuterieMur = 0;
+// Survol d'un mur : surligné en bleu tant que la souris est dessus. Clic : il reste surligné, avec le bouton
+// « Vue de face du mur » à côté du clic ; un clic ailleurs (ou Échap) le relâche.
+const murSurvole = new Konva.Group({ listening: false }), murEpingle = new Konva.Group({ listening: false });
+layer.add(murSurvole, murEpingle);
+let faceSurvolee: Face | null = null, epingle: { f: Face; p: Point } | null = null;
 const boutonVueFace = $<HTMLButtonElement>('b-vue-face');
-function montrerMur(f: Face, p: Point) {
-  if (f === faceSurvolee) return clearTimeout(minuterieMur);
-  clearTimeout(minuterieMur);
-  faceSurvolee = f;
-  const e = projet.echelle!, s = 1 / stage.scaleX(), L = f.longueur / e;
-  const [ax, ay] = [f.ox + f.nx * f.demi, f.oy + f.ny * f.demi];
-  murSurvole.destroyChildren();
-  murSurvole.add(new Konva.Line({ points: [ax, ay, ax + f.ux * L, ay + f.uy * L], stroke: '#2563eb', strokeWidth: 5 * s, opacity: 0.45, lineCap: 'round' }));
+function surligner(g: Konva.Group, f: Face | null, opacite: number) {
+  g.destroyChildren();
+  if (f) {
+    const L = f.longueur / projet.echelle!, [ax, ay] = [f.ox + f.nx * f.demi, f.oy + f.ny * f.demi];
+    g.add(new Konva.Line({ points: [ax, ay, ax + f.ux * L, ay + f.uy * L], stroke: '#2563eb', strokeWidth: 6 / stage.scaleX(), opacity: opacite, lineCap: 'round' }));
+  }
   layer.batchDraw();
-  // Bouton côté pièce, à hauteur du pointeur le long du mur : à portée de souris.
+}
+function placerBouton() {
+  if (!epingle) return void (boutonVueFace.hidden = true);
+  const { f, p } = epingle, s = 1 / stage.scaleX(), L = f.longueur / projet.echelle!;
+  // Côté pièce, en face du clic le long du mur.
   const t = Math.max(0, Math.min(L, (p.x - f.ox) * f.ux + (p.y - f.oy) * f.uy));
   const ecran = layer.getAbsoluteTransform().point({ x: f.ox + f.ux * t + f.nx * (f.demi + 14 * s), y: f.oy + f.uy * t + f.ny * (f.demi + 14 * s) });
   boutonVueFace.hidden = false;
   const r = boutonVueFace.getBoundingClientRect();
   Object.assign(boutonVueFace.style, { left: `${ecran.x - r.width / 2 + f.nx * r.width * 0.45}px`, top: `${ecran.y - r.height / 2 + f.ny * r.height * 0.6}px` });
 }
-function cacherMur() {
-  faceSurvolee = null;
-  boutonVueFace.hidden = true;
-  murSurvole.destroyChildren();
-  layer.batchDraw();
+function epingler(e: { f: Face; p: Point } | null) {
+  epingle = e;
+  surligner(murEpingle, e?.f ?? null, 0.6);
+  placerBouton();
 }
+const libreDeSurvoler = () => !outil && !calib && !cadre && !relierDepuis && !trace.length && !!projet.echelle;
 stage.on('mousemove', () => {
   const p = layer.getRelativePointerPosition();
-  if (!p || outil || calib || cadre || relierDepuis || trace.length || !projet.echelle) return cacherMur();
-  const f = faceSous(p);
-  if (f) montrerMur(f, p);
-  else if (faceSurvolee) {
-    clearTimeout(minuterieMur);
-    minuterieMur = window.setTimeout(cacherMur, 700);
-  }
+  const f = p && libreDeSurvoler() ? faceSous(p) : null;
+  if (f === faceSurvolee) return;
+  faceSurvolee = f;
+  surligner(murSurvole, f && f !== epingle?.f ? f : null, 0.35); // disparaît dès que la souris quitte le mur
 });
-stage.on('dragstart wheel', cacherMur);
-boutonVueFace.onmouseenter = () => clearTimeout(minuterieMur);
-boutonVueFace.onmouseleave = () => (minuterieMur = window.setTimeout(cacherMur, 400));
+stage.on('mouseleave', () => {
+  faceSurvolee = null;
+  surligner(murSurvole, null, 0);
+});
+// Après le clic du plan (sélection…) : épingle le mur cliqué, ou relâche celui qui l'était.
+stage.on('click tap', (e) => {
+  if ((e.evt as MouseEvent).button === 2) return;
+  const p = layer.getRelativePointerPosition(), f = p && libreDeSurvoler() ? faceSous(p) : null;
+  epingler(f && p ? { f, p } : null);
+});
+stage.on('wheel dragmove', placerBouton); // le bouton suit le plan quand on zoome ou déplace la vue
+addEventListener('keydown', (e) => e.key === 'Escape' && !document.querySelector('dialog[open]') && epingler(null));
 boutonVueFace.onclick = () => {
-  const f = faceSurvolee;
-  cacherMur();
+  const f = epingle?.f;
+  epingler(null);
   if (f) ouvrirVueFace(f);
 };
 
