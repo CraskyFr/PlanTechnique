@@ -98,3 +98,12 @@ test('élévation : tour de la pièce dans le sens des aiguilles d\'une montre, 
   assert.deepEqual(tour.map((f) => f.vue), ['haut', 'droite', 'bas', 'gauche']);
   assert.deepEqual(chaineCotes(3, [1.2, 0.5, 1.2, 4]), [0, 0.5, 1.2, 3]);
 });
+
+test('élévation : morceaux d\'un même mur tracés sur des axes un peu décalés (et doublage fin collé)', () => {
+  // Façade épaisse (demi 26) : un morceau sur y = 0, l'autre sur y = 3 ; doublage fin sur y = 27. Pièce 1 sous le mur.
+  const murs = [{ x1: 0, y1: 0, x2: 100, y2: 0, demi: 26 }, { x1: 150, y1: 3, x2: 400, y2: 3, demi: 26 }, { x1: 300, y1: 27, x2: 350, y2: 27, demi: 2.5 }];
+  const num = (x: number, y: number) => (x < 0 || x > 400 ? -1 : y > 29.5 + 3 ? 1 : y < -26 - 3 ? 2 : 0);
+  const f = elevations(murs, [], [], num, 0.01, 10).find((g) => g.piece === 1)!;
+  proche(f.longueur, 4);
+  assert.equal(f.demi, 29.5); // face au bord le plus avancé, côté pièce
+});

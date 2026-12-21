@@ -77,8 +77,11 @@ export function elevations(segments: Segment[], ouvertures: Ouverture[], equipem
     const fin = Math.max(...groupe.flatMap((m) => [t(m.ax, m.ay), t(m.bx, m.by)]));
 
     for (const cote of [1, -1] as const) {
+      // Bord du mur de ce côté, depuis l'axe de `ref` : les morceaux d'un même mur ne sont pas toujours tracés sur le
+      // même axe (quelques px d'écart, doublage fin collé au mur) ; on part du morceau qui dépasse le plus.
+      const bord = Math.max(...groupe.filter((m) => !m.ouverture).map((m) => ((m.ax + m.bx) / 2 - ref.ax) * px * cote + ((m.ay + m.by) / 2 - ref.ay) * py * cote + m.demi));
       // Pièces le long de la face : on lit l'étiquette juste devant le mur, un pixel après l'autre.
-      const recul = al.demi + rayon + 2, troncons: { k: number; a: number; b: number }[] = [];
+      const recul = bord + rayon + 2, troncons: { k: number; a: number; b: number }[] = [];
       for (let s = Math.ceil(debut); s <= fin; s++) {
         const k = numero(ref.ax + dx * s + px * recul * cote, ref.ay + dy * s + py * recul * cote);
         const dernier = troncons.at(-1);
@@ -106,7 +109,7 @@ export function elevations(segments: Segment[], ouvertures: Ouverture[], equipem
           longueur: (h - g) * e,
           ...(() => {
             const s0 = cote === 1 ? g : h;
-            return { ox: ref.ax + dx * s0, oy: ref.ay + dy * s0, ux: dx * cote, uy: dy * cote, nx: px * cote, ny: py * cote, demi: al.demi };
+            return { ox: ref.ax + dx * s0, oy: ref.ay + dy * s0, ux: dx * cote, uy: dy * cote, nx: px * cote, ny: py * cote, demi: bord };
           })(),
           elements: [],
           ouvertures: groupe
