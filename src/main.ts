@@ -5,8 +5,8 @@ import { blanchir, masqueMurs, ouvertures, rectangles } from './detection.ts';
 import { echelleDepuisCotes, effacerCotes } from './cotes.ts';
 import { calculerCotes, type Analyse, type Salle, type Trait } from './cotesAuto.ts';
 import { pdfDepuisJpeg, pdfDepuisJpegs } from './pdf.ts';
-import { elevations, type Face, type Segment } from './elevation.ts';
-import { dessinerElevation } from './dessinElevation.ts';
+import { elevations, tourDePiece, type Face, type Segment } from './elevation.ts';
+import { cadrer, dessinerChaine, dessinerElement, dessinerElevation, dessinerFond, dessinerMiniPlan, dessinerPiece, pointsCotes, OUVERTURE, RADIATEUR, type MurPlan } from './dessinElevation.ts';
 import { pdfUnifilaire } from './unifilaire.ts';
 import { ecrirePrix, lirePrix, sauvegarde } from './stockage.ts';
 import { annoncer, demanderAccord, demanderTexte } from './dialogues.ts';
@@ -29,13 +29,18 @@ function champs(c: Objet | Liaison): string[][] {
     return e ? [['epaisseur', 'Épaisseur (cm)', String(e)]] : [['repere', 'Circuit / repère', ''], ['section', 'Section / diamètre', '']];
   }
   const s = SYMBOLES[c.type];
-  if (s.mural) return [['largeur', 'Largeur (cm)', String(s.mural)]];
+  if (s.mural) {
+    // Hauteurs des ouvertures pour la vue de face (valeurs types sinon) : voir OUVERTURE.
+    const [b, h] = OUVERTURE[c.type] ?? [0, 2.15];
+    return [['largeur', 'Largeur (cm)', String(s.mural)], ...(c.type === 'fenetre' ? [['allege', 'Allège (cm)', String(Math.round(b * 100))]] : []), ['hauteurOuv', 'Hauteur (cm)', String(Math.round((h - b) * 100))]];
+  }
+  if (s.facade) return [['largeur', 'Largeur (cm)', String(s.dimensions![0])], ['profondeur', 'Profondeur (cm)', String(s.dimensions![1])], ['bas', 'Bas (cm)', String(s.facade[0])], ['haut', 'Haut (cm)', String(s.facade[1])]];
   if (s.dimensions) return [['largeur', 'Longueur (cm)', String(s.dimensions[0])], ['profondeur', 'Largeur (cm)', String(s.dimensions[1])]];
   return [
     ['hauteur', 'Hauteur de pose (cm)', ''],
     ['repere', 'Circuit / repère', ''],
     ...(reliable(c.type) ? [['commande', 'Commande reliée (ex. K1)', '']] : []),
-    ...(s.calque === 'chauffage' && c.type === 'radiateur' ? [['puissance', 'Puissance (W)', '']] : []),
+    ...(c.type === 'radiateur' ? [['largeur', 'Largeur (cm)', String(RADIATEUR.largeur * 100)], ['puissance', 'Puissance (W)', '']] : []),
   ];
 }
 
@@ -193,7 +198,7 @@ function noeudSymbole(o: Objet): Konva.Group {
   const g = new Konva.Group({ x: o.x, y: o.y, rotation: o.rot, offset: { x: B / 2, y: s.ancre ?? B / 2 }, scale: { x: o.props.miroir ? -sc : sc, y: scY } });
   g.add(new Konva.Rect({ width: B, height: B, fill: 'transparent' })); // zone cliquable pleine
   if (s.masque) g.add(new Konva.Path({ data: s.masque, fill: '#fff' }));
-  if (appareil) {
+  if (appareil && !s.facade) {
     // Volume 2 de la salle de bain : 60 cm autour de l'appareil (pointillés bleus).
     const [mx, my] = [0.6 / projet.echelle! / sc, 0.6 / projet.echelle! / scY];
     g.add(new Konva.Rect({ x: -mx, y: -my, width: B + 2 * mx, height: B + 2 * my, stroke: '#0ea5e9', strokeWidth: 1.5, strokeScaleEnabled: false, dash: [6, 4], listening: false }));
@@ -229,6 +234,7 @@ function dessinerCommandes(k: number) {
 }
 
 function rendre() {
+  facesCache = null;
   for (const c of CALQUES) groupes[c.id].destroyChildren();
   tr.nodes([]);
   const k = projet.taille;
@@ -314,6 +320,7 @@ function rendre() {
 
 // ---------- Cotes automatiques ----------
 let cotesCache: ({ cle: string } & Analyse) | null = null;
+let facesCache: Face[] | null = null; // faces de murs (vue de face), recalculées au besoin après chaque rendu
 
 // Pièces, portes, fenêtres et cloisons, toutes dans le calque « Cotes automatiques ».
 function rendreCotesAuto() {
@@ -532,7 +539,7 @@ function horsVolumes(): { o: Objet; appareil: Objet; volume: 1 | 2 }[] {
   const marge = 0.6 / projet.echelle;
   return projet.objets.flatMap((appareil) => {
     const t = tailleAppareil(appareil);
-    if (!t) return [];
+    if (!t || SYMBOLES[appareil.type].facade) return []; // un meuble n'a pas de volume de salle de bain
     return projet.objets
       .filter((o) => INTERDITS_VOLUMES.includes(o.type))
       .map((o) => ({ o, appareil, volume: volume(o, { x: appareil.x, y: appareil.y, rot: appareil.rot, largeur: t[0], profondeur: t[1] }, marge) }))
@@ -645,7 +652,7 @@ function lignesMetre(): LigneMetre[] {
   for (const et of etages) {
     for (const o of et.objets) {
       const s = SYMBOLES[o.type];
-      if (s.calque === 'structure') continue; // l'existant du plan importé n'est pas à chiffrer
+      if (s.calque === 'structure' || s.calque === 'mobilier') continue; // l'existant et les meubles ne sont pas à chiffrer
       const l = lignes.get(o.type) ?? { type: o.type, nom: s.nom, calque: s.calque, quantite: 0, unite: 'u' };
       l.quantite++;
       lignes.set(o.type, l);
@@ -717,7 +724,7 @@ function pastilleFait(x: number, y: number, r: number) {
 
 function majAvancement() {
   $('avancement').replaceChildren(
-    ...CALQUES.filter((c) => !['structure', 'cotes'].includes(c.id)).flatMap((c) => {
+    ...CALQUES.filter((c) => !['structure', 'cotes', 'mobilier'].includes(c.id)).flatMap((c) => {
       const elements = [...projet.objets.filter((o) => SYMBOLES[o.type].calque === c.id), ...projet.liaisons.filter((l) => LIAISONS[l.type].calque === c.id)];
       if (!elements.length) return [];
       const faits = elements.filter((x) => x.props.fait).length, pct = Math.round((100 * faits) / elements.length);
@@ -1404,11 +1411,12 @@ async function ouvrirEnLigne() {
 const nomFichier = (extension: string) => `plan-${projet.nom.replace(/[^\p{L}\p{N}]+/gu, '-')}.${extension}`;
 
 // ---------- Élévations : chaque mur de pièce vu de face (src/elevation.ts pour la géométrie) ----------
-// Équipements posés contre un mur ; v1 sans baignoire ni douche (appareils au sol) ni éléments au plafond.
+// Équipements et meubles posés contre un mur ; sans baignoire ni douche (appareils au sol) ni éléments au plafond.
 const contreUnMur = (o: Objet) => {
   const s = SYMBOLES[o.type];
-  return !s.libre && !s.mural && !s.dimensions;
+  return !s.libre && !s.mural && (!s.dimensions || !!s.facade);
 };
+const demiBoite = () => (B * projet.taille) / 2;
 function facesDuPlan(): Face[] | null {
   const e = projet.echelle;
   if (!e || !cotesCache) return null;
@@ -1419,27 +1427,116 @@ function facesDuPlan(): Face[] | null {
   }
   const ouvertures = projet.objets.filter((o) => SYMBOLES[o.type].mural).map((o) => ({ id: o.id, x: o.x, y: o.y, rot: o.rot, largeur: nombre(o.props.largeur, SYMBOLES[o.type].mural!) / 100 / e }));
   // Comme à la pose (plaquerAuMur) : le centre d'un symbole plaqué est à une demi-boîte de la face du mur.
-  return elevations(segments, ouvertures, projet.objets.filter(contreUnMur), cotesCache.numero, e, (B * projet.taille) / 2);
+  // Un meuble est plus profond : on le présente par le milieu de son dos, comme un symbole collé au mur.
+  const equipements = projet.objets.filter(contreUnMur).map((o) => {
+    const t = SYMBOLES[o.type].facade && tailleAppareil(o);
+    if (!t) return o;
+    const r = (o.rot * Math.PI) / 180, recul = t[1] / 2 - demiBoite();
+    return { ...o, x: o.x + Math.sin(r) * recul, y: o.y - Math.cos(r) * recul };
+  });
+  return elevations(segments, ouvertures, equipements, cotesCache.numero, e, demiBoite());
+}
+
+// Hauteurs saisies en cm, 0 compris (fenêtre sans allège, meuble posé au sol) ; sinon la valeur type.
+const cmSaisi = (s: string | undefined, defaut: number) => {
+  const n = Number(s?.replace(',', '.'));
+  return s?.trim() && n >= 0 ? n : defaut;
+};
+/** Bas et haut (m) d'une porte, d'un passage ou d'une fenêtre : saisis dans Propriétés, sinon hauteurs types. */
+function hauteursOuverture(o: Objet): [number, number] {
+  const [b0, h0] = OUVERTURE[o.type] ?? [0, 2.15];
+  const bas = o.type === 'fenetre' ? cmSaisi(o.props.allege, b0 * 100) / 100 : 0;
+  return [bas, bas + nombre(o.props.hauteurOuv, Math.round((h0 - b0) * 100)) / 100];
+}
+/** Bas et haut (m) d'un meuble contre le mur. */
+function hauteursMeuble(o: Objet): [number, number] {
+  const [b, h] = SYMBOLES[o.type].facade!;
+  return [cmSaisi(o.props.bas, b) / 100, cmSaisi(o.props.haut, h) / 100];
+}
+// Hauteur (m) du centre dessiné : pose saisie ; radiateur sans saisie à la hauteur d'une fonte classique ; meuble au milieu.
+function hauteurDe(o: Objet): number | null {
+  if (SYMBOLES[o.type].facade) return (hauteursMeuble(o)[0] + hauteursMeuble(o)[1]) / 2;
+  return (nombre(o.props.hauteur, 0) || (o.type === 'radiateur' ? RADIATEUR.axe * 100 : 0)) / 100 || null;
+}
+// Largeur et hauteur réelles (m) en vue de face : radiateur et meubles ; les autres sont des symboles.
+function tailleFace(o: Objet): [number, number] | undefined {
+  const s = SYMBOLES[o.type];
+  if (s.facade) return [nombre(o.props.largeur, s.dimensions![0]) / 100, hauteursMeuble(o)[1] - hauteursMeuble(o)[0]];
+  return o.type === 'radiateur' ? [nombre(o.props.largeur, RADIATEUR.largeur * 100) / 100, RADIATEUR.hauteur] : undefined;
+}
+const COMMANDES_MUR = ['inter', 'vaetvient', 'voletRoulant']; // à ne pas cacher derrière une porte ouverte
+
+/** Zone du mur (m) cachée par la porte ouverte, si elle s'ouvre de ce côté : la largeur du vantail, côté gonds. */
+function battant(o: Objet, f: Face, debut: number, fin: number): [number, number] | undefined {
+  const e = projet.echelle;
+  if (o.type !== 'porte' || !e) return;
+  const r = (o.rot * Math.PI) / 180, w = nombre(o.props.largeur, SYMBOLES.porte.mural!) / 100 / e;
+  if (Math.sin(r) * f.nx - Math.cos(r) * f.ny <= 0) return; // le battant s'ouvre dans l'autre pièce
+  const sens = o.props.miroir ? 1 : -1; // gonds au bord gauche du symbole, à droite s'il est inversé
+  const gond = ((o.x + Math.cos(r) * (w / 2) * sens - f.ox) * f.ux + (o.y + Math.sin(r) * (w / 2) * sens - f.oy) * f.uy) * e;
+  const [a, b] = Math.abs(gond - debut) < Math.abs(gond - fin) ? [debut - w * e, debut] : [fin, fin + w * e];
+  const zone: [number, number] = [Math.max(0, a), Math.min(f.longueur, b)];
+  return zone[1] - zone[0] > 0.05 ? zone : undefined;
+}
+
+/** Ce qu'il faut pour dessiner une face : éléments et ouvertures, avec leurs ids. */
+function donneesFace(f: Face) {
+  const ouvertures = f.ouvertures.flatMap(({ id, debut, fin }) => {
+    const o = projet.objets.find((x) => x.id === id);
+    if (!o) return [];
+    const [bas, haut] = hauteursOuverture(o);
+    return [{ id, debut, fin, type: o.type, nom: SYMBOLES[o.type].nom, bas, haut, battant: battant(o, f, debut, fin) }];
+  });
+  const zones = ouvertures.flatMap((o) => (o.battant ? [o.battant] : []));
+  const elements = f.elements.flatMap(({ id, abscisse }) => {
+    const o = projet.objets.find((x) => x.id === id);
+    if (!o) return [];
+    const s = SYMBOLES[o.type];
+    return [{
+      id, abscisse, hauteur: hauteurDe(o), nom: s.nom, repere: o.props.repere, couleur: couleurs[s.calque], d: s.d, texte: s.texte,
+      taille: tailleFace(o), motif: s.facade ? ('meuble' as const) : o.type === 'radiateur' ? ('fonte' as const) : undefined,
+      alerte: COMMANDES_MUR.includes(o.type) && zones.some(([a, b]) => abscisse > a && abscisse < b),
+    }];
+  });
+  return { elements, ouvertures };
+}
+
+/** Murs de la pièce dans l'ordre du tour (A, B, C…), en tournant vers la droite. */
+const tourPiece = (piece: number) => tourDePiece(faces().filter((f) => f.piece === piece), projet.echelle!);
+const lettre = (i: number) => String.fromCharCode(65 + i);
+const lettreDe = (f: Face) => lettre(tourPiece(f.piece).indexOf(f));
+function murPlan(f: Face, l: string): MurPlan {
+  const L = f.longueur / projet.echelle!, [ax, ay] = [f.ox + f.nx * f.demi, f.oy + f.ny * f.demi];
+  return {
+    lettre: l, ax, ay, bx: ax + f.ux * L, by: ay + f.uy * L, nx: f.nx, ny: f.ny,
+    ouvertures: f.ouvertures.map((o) => [o.debut / f.longueur, o.fin / f.longueur] as [number, number]),
+    points: f.elements.flatMap(({ id }) => {
+      const o = projet.objets.find((x) => x.id === id);
+      return o ? [{ x: o.x, y: o.y, couleur: couleurs[SYMBOLES[o.type].calque] }] : [];
+    }),
+  };
 }
 const VUES = { haut: 'mur du haut', bas: 'mur du bas', gauche: 'mur de gauche', droite: 'mur de droite' };
-function dessinFace(f: Face) {
-  const salle = cotesCache?.salles.find((s) => s.num === f.piece), type = salle && typePiece(salle);
-  const titre = `P${f.piece}${type ? ` · ${TYPES_PIECES[type]}` : ''} — ${VUES[f.vue]} sur le plan`;
-  const sousTitre = `${projet.nom} · longueur ${m2(f.longueur)} m · hauteur sous plafond ${m2(hsp())} m · vu depuis la pièce`;
-  const elements = f.elements.map(({ id, abscisse }) => {
-    const o = projet.objets.find((o) => o.id === id)!, s = SYMBOLES[o.type], h = nombre(o.props.hauteur, 0);
-    return { abscisse, hauteur: h ? h / 100 : null, nom: s.nom, repere: o.props.repere, couleur: couleurs[s.calque], d: s.d, texte: s.texte };
-  });
-  const ouv = f.ouvertures.map(({ id, debut, fin }) => {
-    const o = projet.objets.find((o) => o.id === id)!;
-    return { debut, fin, type: o.type, nom: SYMBOLES[o.type].nom };
-  });
-  return dessinerElevation(titre, sousTitre, f.longueur, hsp(), elements, ouv);
+function nomPiece(piece: number) {
+  const salle = cotesCache?.salles.find((s) => s.num === piece), type = salle && typePiece(salle);
+  return `P${piece}${type ? ` · ${TYPES_PIECES[type]}` : ''}`;
 }
-async function pdfFaces(faces: Face[], prefixe: string) {
+const titreFace = (f: Face) => `${nomPiece(f.piece)} — mur ${lettreDe(f)} (${VUES[f.vue]} sur le plan)`;
+function dessinFace(f: Face) {
+  const { elements, ouvertures } = donneesFace(f);
+  const sousTitre = `${projet.nom} · longueur ${m2(f.longueur)} m · hauteur sous plafond ${m2(hsp())} m · vu depuis la pièce`;
+  return dessinerElevation(titreFace(f), sousTitre, f.longueur, hsp(), elements, ouvertures);
+}
+/** Dossier d'une pièce : petit plan et murs dépliés, sur une page. */
+function dessinPiece(piece: number) {
+  const tour = tourPiece(piece), salle = cotesCache?.salles.find((s) => s.num === piece);
+  const sousTitre = `${projet.nom}${salle ? ` · ${m2(salle.aire)} m²` : ''} · hauteur sous plafond ${m2(hsp())} m`;
+  const murs = tour.map((f, i) => ({ lettre: lettre(i), longueur: f.longueur, ...donneesFace(f) }));
+  return dessinerPiece(nomPiece(piece), sousTitre, hsp(), murs, tour.map((f, i) => murPlan(f, lettre(i))));
+}
+async function pdfCanevas(canevas: HTMLCanvasElement[], prefixe: string) {
   const pages = await Promise.all(
-    faces.map(async (f) => {
-      const c = dessinFace(f);
+    canevas.map(async (c) => {
       const jpeg = await new Promise<Blob | null>((ok) => c.toBlob(ok, 'image/jpeg', 0.9));
       return { jpeg: new Uint8Array(await jpeg!.arrayBuffer()), largeur: c.width, hauteur: c.height };
     }),
@@ -1448,25 +1545,422 @@ async function pdfFaces(faces: Face[], prefixe: string) {
   telecharger(url, nomFichier('pdf').replace('plan-', prefixe));
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-/** Tous les murs de pièce qui portent au moins un équipement, une page chacun, dans l'ordre des pièces. */
+// Pièces qui ont au moins un équipement ou un meuble contre un mur, dans l'ordre des numéros.
+const piecesEquipees = () => [...new Set(faces().filter((f) => f.elements.length).map((f) => f.piece))].sort((a, b) => a - b);
+function signalerAbsents(places: Set<number>) {
+  // Pas d'omission silencieuse : ce qui n'est sur aucune page est signalé (façade extérieure, loin d'une cloison…).
+  const absents = projet.objets.filter((o) => contreUnMur(o) && !places.has(o.id)).length;
+  if (absents) annoncer(`${absents} élément${absents > 1 ? 's' : ''} hors élévations : contre une façade extérieure, loin d'une cloison, ou dans une pièce non fermée.`);
+}
+/** Tous les murs de pièce qui portent au moins un équipement, une page chacun, pièce par pièce dans l'ordre du tour. */
 function exporterElevations() {
   if (!projet.echelle) return annoncer("Calibrez d'abord l'échelle du plan : les élévations sont cotées en mètres.");
-  const faces = facesDuPlan()?.filter((f) => f.elements.length).sort((a, b) => a.piece - b.piece || a.vue.localeCompare(b.vue));
-  if (!faces?.length) return annoncer("Aucun équipement posé contre un mur de pièce : rien à mettre en élévation.");
-  pdfFaces(faces, 'elevations-');
-  // Pas d'omission silencieuse : ce qui n'est sur aucune page est signalé (façade extérieure, loin d'une cloison…).
-  const places = new Set(faces.flatMap((f) => f.elements.map((x) => x.id)));
-  const absents = projet.objets.filter((o) => contreUnMur(o) && !places.has(o.id)).length;
-  if (absents) annoncer(`${absents} équipement${absents > 1 ? 's' : ''} hors élévations : contre une façade extérieure, loin d'une cloison, ou dans une pièce non fermée.`);
+  const liste = piecesEquipees().flatMap((p) => tourPiece(p).filter((f) => f.elements.length));
+  if (!liste.length) return annoncer('Aucun équipement posé contre un mur de pièce : rien à mettre en élévation.');
+  pdfCanevas(liste.map(dessinFace), 'elevations-');
+  signalerAbsents(new Set(liste.flatMap((f) => f.elements.map((x) => x.id))));
 }
+/** Dossier électricien : une page par pièce équipée (petit plan et murs dépliés). */
+function exporterDossier(pieces = piecesEquipees()) {
+  if (!projet.echelle) return annoncer("Calibrez d'abord l'échelle du plan : les élévations sont cotées en mètres.");
+  if (!pieces.length) return annoncer('Aucun équipement posé contre un mur de pièce : rien à mettre dans le dossier.');
+  pdfCanevas(pieces.map(dessinPiece), pieces.length > 1 ? 'dossier-' : `piece-P${pieces[0]}-`);
+  if (pieces.length > 1) signalerAbsents(new Set(faces().flatMap((f) => f.elements.map((x) => x.id))));
+}
+/** Bouton « Vue de face du mur » des Propriétés : la vue de face du mur qui porte cet équipement. */
 function voirElevation(id: number) {
   if (!projet.echelle) return annoncer("Calibrez d'abord l'échelle du plan : les élévations sont cotées en mètres.");
-  const f = facesDuPlan()?.find((f) => f.elements.some((x) => x.id === id));
+  const f = faces().find((f) => f.elements.some((x) => x.id === id));
   if (!f) return annoncer("Cet équipement n'est rattaché à aucun mur de pièce : trop loin d'une cloison, ou pièce non fermée.");
-  $<HTMLImageElement>('elevation-img').src = dessinFace(f).toDataURL('image/png');
-  $('b-elevation-pdf').onclick = () => pdfFaces([f], 'elevation-');
-  $<HTMLDialogElement>('elevation').showModal();
+  ouvrirVueFace(f, id);
 }
+
+// ---------- Vue de face éditable : survol d'un mur → bouton ; poser, déplacer, régler la hauteur en 2D ----------
+// Le plan reste la seule source : un élément posé ou déplacé ici est un objet du plan (position le long du mur,
+// props.hauteur…), et la vue est recalculée à partir du plan après chaque modification.
+const faces = () => (facesCache ??= facesDuPlan() ?? []);
+const milieuFace = (f: Face) => ({ x: f.ox + (f.ux * f.longueur) / 2 / projet.echelle!, y: f.oy + (f.uy * f.longueur) / 2 / projet.echelle! });
+
+/** Face de mur sous le pointeur : dans l'épaisseur du mur, ou à moins de 25 cm devant, côté pièce. */
+function faceSous(p: Point): Face | null {
+  const e = projet.echelle;
+  if (!e) return null;
+  let meilleure: Face | null = null, ecart = Infinity;
+  for (const f of faces()) {
+    const t = ((p.x - f.ox) * f.ux + (p.y - f.oy) * f.uy) * e;
+    const d = (p.x - f.ox) * f.nx + (p.y - f.oy) * f.ny; // px depuis l'axe du mur, positif côté pièce
+    if (t < 0 || t > f.longueur || d < -1 || d > f.demi + 0.25 / e) continue;
+    if (Math.abs(d - f.demi) < ecart) [meilleure, ecart] = [f, Math.abs(d - f.demi)];
+  }
+  return meilleure;
+}
+
+const murSurvole = new Konva.Group({ listening: false });
+layer.add(murSurvole);
+let faceSurvolee: Face | null = null, minuterieMur = 0;
+const boutonVueFace = $<HTMLButtonElement>('b-vue-face');
+function montrerMur(f: Face, p: Point) {
+  if (f === faceSurvolee) return clearTimeout(minuterieMur);
+  clearTimeout(minuterieMur);
+  faceSurvolee = f;
+  const e = projet.echelle!, s = 1 / stage.scaleX(), L = f.longueur / e;
+  const [ax, ay] = [f.ox + f.nx * f.demi, f.oy + f.ny * f.demi];
+  murSurvole.destroyChildren();
+  murSurvole.add(new Konva.Line({ points: [ax, ay, ax + f.ux * L, ay + f.uy * L], stroke: '#2563eb', strokeWidth: 5 * s, opacity: 0.45, lineCap: 'round' }));
+  layer.batchDraw();
+  // Bouton côté pièce, à hauteur du pointeur le long du mur : à portée de souris.
+  const t = Math.max(0, Math.min(L, (p.x - f.ox) * f.ux + (p.y - f.oy) * f.uy));
+  const ecran = layer.getAbsoluteTransform().point({ x: f.ox + f.ux * t + f.nx * (f.demi + 14 * s), y: f.oy + f.uy * t + f.ny * (f.demi + 14 * s) });
+  boutonVueFace.hidden = false;
+  const r = boutonVueFace.getBoundingClientRect();
+  Object.assign(boutonVueFace.style, { left: `${ecran.x - r.width / 2 + f.nx * r.width * 0.45}px`, top: `${ecran.y - r.height / 2 + f.ny * r.height * 0.6}px` });
+}
+function cacherMur() {
+  faceSurvolee = null;
+  boutonVueFace.hidden = true;
+  murSurvole.destroyChildren();
+  layer.batchDraw();
+}
+stage.on('mousemove', () => {
+  const p = layer.getRelativePointerPosition();
+  if (!p || outil || calib || cadre || relierDepuis || trace.length || !projet.echelle) return cacherMur();
+  const f = faceSous(p);
+  if (f) montrerMur(f, p);
+  else if (faceSurvolee) {
+    clearTimeout(minuterieMur);
+    minuterieMur = window.setTimeout(cacherMur, 700);
+  }
+});
+stage.on('dragstart wheel', cacherMur);
+boutonVueFace.onmouseenter = () => clearTimeout(minuterieMur);
+boutonVueFace.onmouseleave = () => (minuterieMur = window.setTimeout(cacherMur, 400));
+boutonVueFace.onclick = () => {
+  const f = faceSurvolee;
+  cacherMur();
+  if (f) ouvrirVueFace(f);
+};
+
+const dialogueFace = $<HTMLDialogElement>('vue-face');
+const vfStage = new Konva.Stage({ container: $<HTMLDivElement>('vf-canevas'), width: 10, height: 10 });
+const vfLayer = new Konva.Layer();
+vfStage.add(vfLayer);
+let vfFace: Face | null = null, vfOutil: string | null = null, vfSel: number[] = [];
+const POSABLES = Object.keys(SYMBOLES).filter((t) => contreUnMur({ type: t } as Objet));
+const natif = (ctx: Konva.Context) => ctx._context; // les dessins partagés (dessinElevation.ts) travaillent sur le canevas 2D
+
+function ouvrirVueFace(f: Face, choisi: number | null = null) {
+  [vfFace, vfOutil, vfSel] = [f, null, choisi === null ? [] : [choisi]];
+  selectionner(null);
+  retrouverFace(); // le rendu du plan vient de recalculer les faces
+  dialogueFace.showModal();
+  majVfPalette();
+  dessinerVueFace();
+}
+dialogueFace.addEventListener('close', () => {
+  vfFace = null;
+  rendre(); // le plan montre déjà tout ce qui a été posé ou déplacé ici
+});
+$('vf-retour').onclick = () => dialogueFace.close();
+addEventListener('resize', () => vfFace && dessinerVueFace());
+
+/** Mur voisin dans le tour de la pièce : +1 celui de droite, -1 celui de gauche. */
+function allerMur(sens: number) {
+  if (!vfFace) return;
+  const tour = tourPiece(vfFace.piece), i = tour.indexOf(vfFace);
+  if (tour.length < 2) return;
+  [vfFace, vfSel] = [tour[(i + sens + tour.length) % tour.length], []];
+  dessinerVueFace();
+}
+$('vf-prec').onclick = () => allerMur(-1);
+$('vf-suiv').onclick = () => allerMur(1);
+
+/** Après une modification : la même face, recalculée (le mur le plus proche, dans le même sens de vue). */
+function retrouverFace() {
+  if (!vfFace) return;
+  const m = milieuFace(vfFace);
+  const proches = faces().filter((f) => f.vue === vfFace!.vue).map((f) => ({ f, d: Math.hypot(milieuFace(f).x - m.x, milieuFace(f).y - m.y) }));
+  vfFace = proches.sort((a, b) => a.d - b.d)[0]?.f ?? vfFace;
+}
+
+/** Place l'élément sur le plan à `abscisse` (m) le long de la face, contre le mur comme à la pose. */
+function placerSurFace(o: Objet, f: Face, abscisse: number) {
+  const e = projet.echelle!, marge = Math.max(demiBoite() * e, (tailleFace(o)?.[0] ?? 0) / 2);
+  // Pas collé dans l'angle : il serait plaqué contre le mur perpendiculaire.
+  const a = Math.max(Math.min(marge, f.longueur / 2), Math.min(f.longueur - marge, abscisse)) / e, recul = f.demi + demiBoite();
+  Object.assign(o, { x: f.ox + f.ux * a + f.nx * recul, y: f.oy + f.uy * a + f.ny * recul, rot: ((Math.atan2(-f.nx, f.ny) * 180) / Math.PI + 360) % 360 });
+  caler(o);
+  suivre(o);
+}
+
+function apresModifVf() {
+  valider();
+  rendre();
+  retrouverFace();
+  dessinerVueFace();
+}
+
+function majVfPalette() {
+  const icone = (t: string) => {
+    const s = SYMBOLES[t];
+    return `<svg viewBox="0 0 ${B} ${B}" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="${s.d}"/>${s.texte ? `<text x="12" y="12" text-anchor="middle" dominant-baseline="central" font-size="7" font-weight="bold" fill="currentColor" stroke="none">${s.texte}</text>` : ''}</svg>`;
+  };
+  $('vf-palette').innerHTML =
+    `<p>Choisir, puis cliquer sur le mur à l'endroit et à la hauteur voulus. Glisser pour déplacer ; Maj+clic pour en choisir plusieurs.</p>` +
+    CALQUES.filter((c) => POSABLES.some((t) => SYMBOLES[t].calque === c.id))
+      .map((c) => `<h3 style="color:${c.couleur}">${c.nom}</h3>` + POSABLES.filter((t) => SYMBOLES[t].calque === c.id).map((t) => `<button data-type="${t}" class="${t === vfOutil ? 'actif' : ''}" style="color:${c.couleur}">${icone(t)}<span>${SYMBOLES[t].nom}</span></button>`).join(''))
+      .join('');
+}
+$('vf-palette').addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-type]');
+  if (!b) return;
+  vfOutil = b.dataset.type === vfOutil ? null : b.dataset.type!;
+  majVfPalette();
+  dessinerVueFace();
+});
+
+/** Hauteurs (m) proposées et aimantées pour cet élément : les normes courantes, et 20 cm au-dessus d'un plan de travail. */
+function hauteursCibles(o: Objet, f: Face, abscisse: number): number[] {
+  if (o.type === 'radiateur' || SYMBOLES[o.type].facade) return [];
+  const plans = donneesFace(f).elements.filter((el) => el.motif === 'meuble' && el.taille && Math.abs(el.abscisse - abscisse) < el.taille[0] / 2 && el.hauteur! < 1.2);
+  return [...new Set([SYMBOLES[o.type].hauteur ?? 0, 30, 110, 150].filter(Boolean).map((h) => h / 100).concat(plans.map((p) => p.hauteur! + p.taille![1] / 2 + 0.2)))].sort((a, b) => a - b);
+}
+
+function dessinerVueFace() {
+  const f = vfFace;
+  if (!f) return;
+  const conteneurVf = $('vf-canevas');
+  vfStage.size({ width: conteneurVf.clientWidth, height: conteneurVf.clientHeight });
+  vfLayer.destroyChildren();
+  const H = hsp(), W = vfStage.width(), Ht = vfStage.height(), plan = 190; // place à droite pour le petit plan
+  const [gauche, haut, bas] = [70, 60, 90];
+  const k = Math.max(10, Math.min((W - gauche - plan - 30) / f.longueur, (Ht - haut - bas) / H)); // px par m
+  const sol = haut + H * k, r = { X: (m: number) => gauche + m * k, Y: (h: number) => sol - h * k, k }, { X, Y } = r;
+  const cm = (m: number) => Math.round(m * 100);
+  const { elements, ouvertures } = donneesFace(f), tour = tourPiece(f.piece), lettreF = lettre(tour.indexOf(f));
+  const alertes = elements.filter((el) => el.alerte).length;
+  $('vf-titre').textContent = titreFace(f);
+  $('vf-info').textContent = `${m2(f.longueur)} m × ${m2(H)} m sous plafond · vu depuis la pièce · ${elements.length} élément${elements.length > 1 ? 's' : ''}` + (alertes ? ` · ⚠ ${alertes} commande${alertes > 1 ? 's' : ''} derrière la porte ouverte` : '');
+  for (const id of ['vf-prec', 'vf-suiv']) $<HTMLButtonElement>(id).disabled = tour.length < 2;
+  $('vf-prec').title = `Mur ${lettre((tour.indexOf(f) - 1 + tour.length) % tour.length)}, à gauche (←)`;
+  $('vf-suiv').title = `Mur ${lettre((tour.indexOf(f) + 1) % tour.length)}, à droite (→)`;
+
+  // Fond partagé avec les PDF : mur, règle, battants de porte, ouvertures, chaîne de cotes sous le sol.
+  vfLayer.add(new Konva.Shape({ listening: false, sceneFunc: (ctx) => {
+    dessinerFond(natif(ctx), r, f.longueur, H, ouvertures, 13);
+    dessinerChaine(natif(ctx), r, sol + 30, f.longueur, pointsCotes(elements, ouvertures), 12);
+  } }));
+  vfLayer.add(new Konva.Arrow({ points: [X(0), haut - 28, X(f.longueur), haut - 28], pointerAtBeginning: true, pointerLength: 7, pointerWidth: 7, stroke: VIOLET, fill: VIOLET, listening: false }));
+  vfLayer.add(new Konva.Text({ x: X(0), y: haut - 48, width: f.longueur * k, align: 'center', text: `${m2(f.longueur)} m`, fontSize: 15, fontStyle: 'bold', fill: VIOLET, listening: false }));
+
+  // Zone cliquable du mur (pose), puis ouvertures cliquables (hauteurs dans la barre du bas).
+  const mur = new Konva.Rect({ x: X(0), y: Y(H), width: f.longueur * k, height: H * k, fill: 'transparent' });
+  vfLayer.add(mur);
+  const choisir = (id: number, ajout: boolean) => {
+    vfSel = ajout ? (vfSel.includes(id) ? vfSel.filter((x) => x !== id) : [...vfSel, id]) : [id];
+    dessinerVueFace();
+  };
+  for (const ou of ouvertures) {
+    const [b, h] = [Math.min(ou.bas, H), Math.min(ou.haut, H)];
+    const z = new Konva.Rect({ x: X(ou.debut), y: Y(h), width: (ou.fin - ou.debut) * k, height: (h - b) * k, fill: 'transparent', stroke: vfSel.includes(ou.id) ? '#2563eb' : undefined, strokeWidth: 3 });
+    z.on('click tap', (ev) => {
+      if (vfOutil) return; // en pose, un clic sur une fenêtre pose dessous ou dessus
+      ev.cancelBubble = true;
+      choisir(ou.id, ev.evt.shiftKey);
+    });
+    z.on('mouseenter', () => (conteneurVf.style.cursor = vfOutil ? 'crosshair' : 'pointer'));
+    z.on('mouseleave', () => (conteneurVf.style.cursor = vfOutil ? 'crosshair' : ''));
+    vfLayer.add(z);
+  }
+
+  // Éléments : meubles derrière, puis radiateurs et symboles à leur hauteur (orange : non renseignée, dessiné à 1 m).
+  const taille = Math.max(26, Math.min(44, 0.14 * k));
+  for (const el of [...elements].sort((a, b) => +(b.motif === 'meuble') - +(a.motif === 'meuble'))) {
+    const o = projet.objets.find((x) => x.id === el.id)!, meuble = el.motif === 'meuble';
+    const y0 = Y(Math.min(el.hauteur ?? Math.min(1, H / 2), H));
+    const [lw, lh] = el.taille ? [el.taille[0] * k, el.taille[1] * k] : [taille, taille];
+    // Un meuble ne glisse que le long du mur ; sa hauteur se règle dans la barre du bas.
+    const borne = (p: { x: number; y: number }) => ({ x: Math.max(X(0), Math.min(X(f.longueur), p.x)), y: meuble ? vfLayer.getAbsoluteTransform().point({ x: 0, y: y0 }).y : Math.max(Y(H), Math.min(sol, p.y)) });
+    const g = new Konva.Group({ x: X(el.abscisse), y: y0, draggable: true, dragBoundFunc: borne });
+    g.add(new Konva.Shape({ listening: false, sceneFunc: (ctx) => dessinerElement(natif(ctx), 0, 0, el, k, taille) }));
+    g.add(new Konva.Rect({ x: -lw / 2, y: -lh / 2, width: lw, height: lh, fill: 'transparent', stroke: vfSel.includes(el.id) ? '#2563eb' : undefined, strokeWidth: 2.5, cornerRadius: 3 }));
+    const libelle = (a: number, h: number | null) => (meuble ? `${m2(a)} m` : `h ${h === null ? '?' : cm(h)}`);
+    const texte = new Konva.Text({ x: -70, y: lh / 2 + 3, width: 140, align: 'center', text: meuble ? '' : libelle(el.abscisse, el.hauteur) + (el.repere ? ` · ${el.repere}` : ''), fontSize: 12, fontStyle: 'bold', fill: el.hauteur === null ? '#ea580c' : el.alerte ? '#dc2626' : '#111827', listening: false });
+    g.add(texte);
+    g.on('mouseenter', () => (conteneurVf.style.cursor = 'move'));
+    g.on('mouseleave', () => (conteneurVf.style.cursor = vfOutil ? 'crosshair' : ''));
+    // 1 cm le long du mur ; en hauteur, aimanté à 4 cm des hauteurs courantes, sinon tous les 5 cm.
+    const lire = () => {
+      const a = Math.round(((g.x() - X(0)) / k) * 100) / 100, brut = (sol - g.y()) / k;
+      const cible = hauteursCibles(o, f, a).find((c) => Math.abs(c - brut) <= 0.04);
+      return { a, h: cible ?? Math.round(brut * 20) / 20 };
+    };
+    g.on('dragmove', () => {
+      const { a, h } = lire();
+      texte.text(meuble ? libelle(a, h) : `${m2(a)} m · ${libelle(a, h)}`);
+    });
+    g.on('dragend', () => {
+      const { a, h } = lire();
+      if (!meuble) o.props.hauteur = String(cm(h));
+      placerSurFace(o, f, a);
+      if (!vfSel.includes(el.id)) vfSel = [el.id];
+      apresModifVf();
+    });
+    g.on('click tap', (ev) => {
+      ev.cancelBubble = true;
+      choisir(el.id, ev.evt.shiftKey);
+    });
+    vfLayer.add(g);
+  }
+
+  // Petit plan de la pièce : mur courant en bleu ; un clic sur un autre mur l'affiche.
+  const murs = tour.map((x, i) => murPlan(x, lettre(i))), boite = { x: W - plan + 10, y: 10, w: plan - 20, h: plan - 20 };
+  vfLayer.add(new Konva.Shape({ listening: false, sceneFunc: (ctx) => dessinerMiniPlan(natif(ctx), murs, lettreF, boite, 13) }));
+  const zonePlan = new Konva.Rect({ ...boite, width: boite.w, height: boite.h, fill: 'transparent' });
+  zonePlan.on('mouseenter', () => (conteneurVf.style.cursor = 'pointer'));
+  zonePlan.on('mouseleave', () => (conteneurVf.style.cursor = vfOutil ? 'crosshair' : ''));
+  zonePlan.on('click tap', () => {
+    const p = vfStage.getPointerPosition(), { s, dx, dy } = cadrer(murs, boite);
+    if (!p) return;
+    const [x, y] = [(p.x - dx) / s, (p.y - dy) / s];
+    const distance = (m: MurPlan) => {
+      const [vx, vy] = [m.bx - m.ax, m.by - m.ay], t = Math.max(0, Math.min(1, ((x - m.ax) * vx + (y - m.ay) * vy) / (vx * vx + vy * vy || 1)));
+      return Math.hypot(x - m.ax - t * vx, y - m.ay - t * vy);
+    };
+    const i = murs.map((m, j) => [distance(m), j]).sort((a, b) => a[0] - b[0])[0][1];
+    [vfFace, vfSel] = [tour[i], []];
+    dessinerVueFace();
+  });
+  vfLayer.add(zonePlan);
+  vfLayer.add(new Konva.Text({ x: boite.x, y: boite.y + boite.h + 6, width: boite.w, align: 'center', text: '← → : mur voisin', fontSize: 12, fill: '#6b7280', listening: false }));
+
+  // Clic sur le mur : pose de l'élément choisi dans la palette, à cet endroit et à cette hauteur.
+  mur.on('click tap', () => {
+    const p = vfStage.getPointerPosition();
+    if (!p) return;
+    if (!vfOutil) {
+      vfSel = [];
+      return dessinerVueFace();
+    }
+    const s = SYMBOLES[vfOutil], a = (p.x - X(0)) / k;
+    const o: Objet = { id: nouvelId(), type: vfOutil, x: 0, y: 0, rot: 0, props: {} };
+    if (!s.facade) {
+      const brut = (sol - p.y) / k, cible = hauteursCibles(o, f, a).find((c) => Math.abs(c - brut) <= 0.04);
+      o.props.hauteur = String(cm(cible ?? Math.max(0, Math.round(brut * 20) / 20)));
+    }
+    const circuit = $<HTMLInputElement>('circuit').value.trim();
+    if (circuit && s.calque === 'elec') o.props.repere = circuit;
+    placerSurFace(o, f, a);
+    projet.objets.push(o);
+    vfSel = [o.id];
+    apresModifVf();
+    if (!vfFace?.elements.some((x) => x.id === o.id)) annoncer("Posé sur le plan, mais rattaché à un autre mur (trop près de l'angle ?).");
+  });
+  conteneurVf.style.cursor = vfOutil ? 'crosshair' : '';
+  vfLayer.draw();
+  majVfProps();
+}
+
+// Barre du bas : réglages de l'élément choisi (ou des éléments choisis).
+const choisisVf = () => vfSel.map((id) => projet.objets.find((o) => o.id === id)).filter((o): o is Objet => !!o && !!vfFace && (vfFace.elements.some((x) => x.id === o.id) || vfFace.ouvertures.some((x) => x.id === o.id)));
+function majVfProps() {
+  const el = $('vf-props'), sel = choisisVf();
+  const champ = (cle: string, nom: string, defaut: string, type = 'number') => `<label>${nom} <input type="${type}" ${type === 'number' ? 'min="0" step="1"' : ''} data-vf="${cle}" placeholder="${defaut}"></label>`;
+  const supprimer = '<button class="danger" data-vf-action="supprimer">Supprimer</button>';
+  if (!sel.length) {
+    el.textContent = vfOutil ? `Cliquer sur le mur pour poser : ${SYMBOLES[vfOutil].nom}. Échap : arrêter.` : 'Cliquer sur un élément, une porte ou une fenêtre pour le régler ; Maj+clic pour en choisir plusieurs ; choisir un symbole à gauche pour en poser.';
+    return;
+  }
+  if (sel.length > 1) {
+    el.innerHTML = `<strong>${sel.length} éléments</strong>` + champ('hauteur', 'Hauteur pour tous (cm)', '') +
+      `<button data-vf-action="aligner" title="Tous à la hauteur du premier choisi">Même hauteur</button>` +
+      `<button data-vf-action="repartir" ${sel.length < 3 ? 'disabled title="À partir de 3 éléments"' : 'title="Espacements égaux entre le premier et le dernier, le long du mur"'}>Répartir régulièrement</button>` + supprimer;
+    return;
+  }
+  const o = sel[0], s = SYMBOLES[o.type];
+  let html = '<strong></strong>';
+  if (s.mural) {
+    const [b0, h0] = OUVERTURE[o.type] ?? [0, 2.15];
+    html += champ('largeur', 'Largeur (cm)', String(s.mural)) + (o.type === 'fenetre' ? champ('allege', 'Allège (cm)', String(cm100(b0))) : '') + champ('hauteurOuv', 'Hauteur (cm)', String(cm100(h0 - b0)));
+  } else if (s.facade) {
+    html += champ('largeur', 'Largeur (cm)', String(s.dimensions![0])) + champ('profondeur', 'Profondeur (cm)', String(s.dimensions![1])) + champ('bas', 'Bas (cm)', String(s.facade[0])) + champ('haut', 'Haut (cm)', String(s.facade[1]));
+  } else {
+    html += champ('hauteur', 'Hauteur (cm)', o.type === 'radiateur' ? String(cm100(RADIATEUR.axe)) : '') + (o.type === 'radiateur' ? champ('largeur', 'Largeur (cm)', String(cm100(RADIATEUR.largeur))) : '') + champ('repere', 'Circuit / repère', '', 'text');
+    const x = vfFace!.elements.find((x) => x.id === o.id)!;
+    const cibles = hauteursCibles(o, vfFace!, x.abscisse);
+    if (cibles.length) html += '<span>Hauteurs :</span>' + cibles.map((h) => `<button data-vf-hauteur="${cm100(h)}">${cm100(h)} cm</button>`).join('');
+  }
+  el.innerHTML = html + supprimer;
+  el.querySelector('strong')!.textContent = s.nom;
+  for (const i of el.querySelectorAll<HTMLInputElement>('input[data-vf]')) i.value = o.props[i.dataset.vf!] ?? '';
+}
+const cm100 = (m: number) => Math.round(m * 100);
+$('vf-props').addEventListener('change', (e) => {
+  const i = e.target as HTMLInputElement, sel = choisisVf();
+  if (!sel.length || !i.dataset.vf) return;
+  for (const o of sel) {
+    if (sel.length > 1 && (SYMBOLES[o.type].mural || SYMBOLES[o.type].facade)) continue; // hauteur pour tous : équipements seulement
+    if (i.value.trim()) o.props[i.dataset.vf] = i.value.trim();
+    else delete o.props[i.dataset.vf];
+  }
+  apresModifVf();
+});
+function supprimerVf() {
+  const ids = new Set(choisisVf().map((o) => o.id));
+  if (!ids.size) return;
+  projet.objets = projet.objets.filter((o) => !ids.has(o.id));
+  for (const l of projet.liaisons) {
+    if (l.debut !== undefined && ids.has(l.debut)) delete l.debut;
+    if (l.fin !== undefined && ids.has(l.fin)) delete l.fin;
+  }
+  vfSel = [];
+  apresModifVf();
+  annoncer(ids.size > 1 ? `${ids.size} éléments supprimés` : 'Élément supprimé', true);
+}
+$('vf-props').addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button');
+  const sel = choisisVf(), f = vfFace;
+  if (!b || !sel.length || !f) return;
+  const equipements = sel.filter((o) => !SYMBOLES[o.type].mural && !SYMBOLES[o.type].facade);
+  if (b.dataset.vfAction === 'supprimer') return supprimerVf();
+  if (b.dataset.vfHauteur) sel[0].props.hauteur = b.dataset.vfHauteur;
+  else if (b.dataset.vfAction === 'aligner') {
+    const h = equipements[0] && hauteurDe(equipements[0]);
+    if (!h) return annoncer("Le premier élément choisi n'a pas de hauteur.");
+    for (const o of equipements) o.props.hauteur = String(cm100(h));
+  } else if (b.dataset.vfAction === 'repartir') {
+    // Le premier et le dernier restent en place ; les autres, à intervalles égaux entre eux, dans leur ordre le long du mur.
+    const pos = (o: Objet) => f.elements.find((x) => x.id === o.id)?.abscisse ?? 0;
+    const tries = equipements.sort((a, c) => pos(a) - pos(c));
+    if (tries.length < 3) return annoncer('Choisir au moins 3 équipements (hors meubles, portes et fenêtres).');
+    const [a0, a1] = [pos(tries[0]), pos(tries.at(-1)!)];
+    tries.forEach((o, i) => i && i < tries.length - 1 && placerSurFace(o, f, a0 + ((a1 - a0) * i) / (tries.length - 1)));
+  } else return;
+  apresModifVf();
+});
+const annulerVf = (texte: string | null) => {
+  appliquer(texte);
+  retrouverFace();
+  dessinerVueFace();
+};
+$('vf-annuler').onclick = () => annulerVf(hist.annuler());
+$('vf-refaire').onclick = () => annulerVf(hist.refaire());
+$('vf-pdf').onclick = () => vfFace && pdfCanevas([dessinFace(vfFace)], 'elevation-');
+$('vf-pdf-piece').onclick = () => vfFace && exporterDossier([vfFace.piece]);
+dialogueFace.addEventListener('keydown', (e) => {
+  const k = e.key.toLowerCase(), ctrl = e.ctrlKey || e.metaKey;
+  if (k === 'escape' && vfOutil) {
+    // 1er Échap : arrête la pose ; le suivant revient au plan.
+    e.preventDefault();
+    vfOutil = null;
+    majVfPalette();
+    return dessinerVueFace();
+  }
+  if (e.target instanceof HTMLInputElement) return;
+  if (ctrl && (k === 'y' || (k === 'z' && e.shiftKey))) (e.preventDefault(), annulerVf(hist.refaire()));
+  else if (ctrl && k === 'z') (e.preventDefault(), annulerVf(hist.annuler()));
+  else if (k === 'delete' || k === 'backspace') supprimerVf();
+  else if (k === 'arrowleft' || k === 'arrowright') (e.preventDefault(), allerMur(k === 'arrowright' ? 1 : -1));
+});
 
 // Image de l'étage affiché, en pixels du plan. Seuls les calques visibles y figurent :
 // un export par corps de métier se fait en cochant/décochant.
@@ -1650,7 +2144,7 @@ function majProps() {
   actions.append(
     ...(liaison ? [] : [bouton('pivoter', 'Pivoter', 'Pivoter (R)')]),
     ...(!liaison && SYMBOLES[c.type].mural ? [bouton('miroir', 'Inverser les gonds', 'Inverser les gonds (M)')] : []),
-    ...(!liaison && contreUnMur(c as Objet) ? [bouton('elevation', 'Élévation du mur', 'Le mur de la pièce vu de face, avec ses équipements')] : []),
+    ...(!liaison && contreUnMur(c as Objet) ? [bouton('elevation', 'Vue de face du mur', 'Le mur de la pièce vu de face : déplacer, régler la hauteur, poser d\'autres équipements')] : []),
     bouton('dupliquer', 'Dupliquer', 'Dupliquer (Ctrl+D)'),
     bouton('supprimer', 'Supprimer', 'Supprimer (Suppr)', 'danger'),
   );
@@ -1894,7 +2388,7 @@ $('b-csv').onclick = exporterCsv;
 $('b-unifilaire').onclick = schemaUnifilaire;
 $('b-devis').onclick = exporterDevis;
 $('b-elevations').onclick = exporterElevations;
-$('b-elevation-fermer').onclick = () => $<HTMLDialogElement>('elevation').close();
+$('b-dossier').onclick = () => exporterDossier();
 $('b-imprimer').onclick = imprimer;
 
 $('etage').onchange = (e) => changerEtage(Number((e.target as HTMLSelectElement).value));

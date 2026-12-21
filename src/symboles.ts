@@ -12,6 +12,7 @@ export type Symbole = {
   libre?: boolean; // posé où l'on clique ; sinon plaqué contre le mur le plus proche, le haut du symbole côté mur
   hauteur?: number; // hauteur de pose proposée à la pose, en cm (modifiable dans Propriétés)
   dimensions?: [number, number]; // appareil dessiné à l'échelle : largeur et profondeur par défaut en cm
+  facade?: [number, number]; // meuble contre un mur : bas et haut par défaut en cm, dessiné dans la vue de face
 };
 
 export const CALQUES = [
@@ -21,6 +22,7 @@ export const CALQUES = [
   { id: 'eau', nom: 'Eau', couleur: '#1d4ed8' },
   { id: 'chauffage', nom: 'Chauffage', couleur: '#b91c1c' },
   { id: 'cotes', nom: 'Cotes manuelles', couleur: '#4b5563' },
+  { id: 'mobilier', nom: 'Mobilier', couleur: '#a16207' }, // repères pour placer prises et interrupteurs, hors métré
 ];
 
 // Câbles et tuyaux : polylignes. Les clés ne doivent pas reprendre celles de SYMBOLES (même palette d'outils).
@@ -102,7 +104,8 @@ export const SYMBOLES: Record<string, Symbole> = {
   chauffeeau: { calque: 'eau', nom: 'Chauffe-eau', d: CARRE, texte: 'CE' },
   vanne: { calque: 'eau', nom: 'Vanne', d: 'M4 6 L20 18 V6 L4 18 Z', libre: true }, // sur un tuyau
 
-  radiateur: { calque: 'chauffage', nom: 'Radiateur', d: 'M2 8 H22 V16 H2 Z M7 8 V16 M12 8 V16 M17 8 V16' },
+  // Fonte classique : 60 cm de haut, 12 cm au-dessus du sol, soit l'axe à 42 cm (dessiné ainsi en vue de face).
+  radiateur: { calque: 'chauffage', nom: 'Radiateur', d: 'M2 8 H22 V16 H2 Z M7 8 V16 M12 8 V16 M17 8 V16', hauteur: 42 },
   pac: { calque: 'chauffage', nom: 'Pompe à chaleur', d: CARRE, texte: 'PAC' },
   chaudiere: { calque: 'chauffage', nom: 'Chaudière', d: CARRE, texte: 'CH' },
   thermostat: { calque: 'chauffage', nom: 'Thermostat', d: CERCLE, texte: 'T', hauteur: 150 },
@@ -110,5 +113,10 @@ export const SYMBOLES: Record<string, Symbole> = {
   // Entrée d'air en haut de menuiserie (pièces sèches) : se plaque sous la fenêtre ou contre le mur.
   mortaise: { calque: 'chauffage', nom: 'Mortaise de ventilation', d: 'M2 9 H22 V15 H2 Z M6 9 V15 M10 9 V15 M14 9 V15 M18 9 V15' },
   // Unité extérieure de la pompe à chaleur : caisson et ventilateur, plaquée contre la façade.
+  // Meubles contre un mur (dessinés à l'échelle, plaqués par leur largeur) : ils décident de la hauteur des prises.
+  planTravail: { calque: 'mobilier', nom: 'Plan de travail', d: 'M0 2 H24 V22 H0 Z M0 6 H24', dimensions: [240, 60], facade: [0, 90] },
+  meubleHaut: { calque: 'mobilier', nom: 'Meuble haut', d: 'M0 4 H24 V20 H0 Z M12 4 V20', dimensions: [120, 35], facade: [140, 210] },
+  lit: { calque: 'mobilier', nom: 'Lit (tête contre le mur)', d: 'M0 0 H24 V24 H0 Z M0 7 H24 M3 1.5 H11 V5 H3 Z M13 1.5 H21 V5 H13 Z', dimensions: [160, 200], facade: [0, 100] },
+  meubleTv: { calque: 'mobilier', nom: 'Meuble TV', d: 'M0 4 H24 V20 H0 Z M8 4 V20 M16 4 V20', dimensions: [180, 45], facade: [0, 50] },
   pacExt: { calque: 'chauffage', nom: 'Unité extérieure PAC', d: 'M2 4 H22 V20 H2 Z M7 12 a5 5 0 1 0 10 0 a5 5 0 1 0 -10 0 M12 7 V17 M7 12 H17' },
 };
